@@ -75,7 +75,7 @@ private val capabilityRows = listOf(
     CapabilityRow("群组/成员/角色/邀请/踢出/退群/解散/转让群主", "PASS", "AIM Server /group/* HTTP API"),
     CapabilityRow("群主转让完整界面", "PASS", "群资料页成员操作 + 二次确认，服务端 /group/transfer_group 校验"),
     CapabilityRow("单聊/群语音视频通话信令与媒体控制", "PASS（画面渲染受限）", "AAR rtc/rtc.group/rtc.media；麦克风/摄像头/扬声器/切镜头"),
-    CapabilityRow("LiveKit 视频画面渲染", "BLOCKED", CapabilityNotes.VIDEO_RENDER),
+    CapabilityRow("LiveKit 视频画面渲染", "PASS（编译）", "复用 AIMMediaEngine 同一 LiveKit Room，使用官方 SurfaceViewRenderer 渲染本地/远端视频轨道；未真机联调"),
     CapabilityRow("本地通知 / 来电通知", "PASS（非 FCM）", "前台 SDK 事件触发本地通知；" + CapabilityNotes.FCM),
     CapabilityRow("本地消息全文搜索", "BLOCKED", CapabilityNotes.SEARCH_LOCAL),
     CapabilityRow("本地加密会话存储", "PASS", "EncryptedSharedPreferences + DataStore"),
@@ -216,13 +216,13 @@ fun ProfileScreen(
             onDismissRequest = { showServer = false }, title = { Text("服务地址") },
             text = {
                 Column {
-                    AimTextField(api, { api = it }, label = "HTTP API", placeholder = "http://10.0.2.2:10002")
+                    AimTextField(api, { api = it }, label = "HTTP API", placeholder = "https://api.im.openaim.cn")
                     Spacer(Modifier.height(6.dp))
-                    AimTextField(ws, { ws = it }, label = "WebSocket Gateway", placeholder = "ws://10.0.2.2:10001")
+                    AimTextField(ws, { ws = it }, label = "WebSocket Gateway", placeholder = "wss://ws.im.openaim.cn")
                     Spacer(Modifier.height(6.dp))
-                    AimTextField(broker, { broker = it }, label = "Token Broker", placeholder = "http://10.0.2.2:3001")
+                    AimTextField(broker, { broker = it }, label = "Token Broker", placeholder = "https://api.im.openaim.cn")
                     Spacer(Modifier.height(6.dp))
-                    Text("模拟器访问宿主机使用 10.0.2.2；真机需改为电脑局域网 IP。", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text("正式环境使用 https://api.im.openaim.cn 与 wss://ws.im.openaim.cn；修改后需重启应用或重新登录生效。", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             },
             confirmButton = { TextButton(onClick = { viewModel.updateServerConfig(api, ws, broker); showServer = false }) { Text("保存") } },

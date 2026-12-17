@@ -11,6 +11,11 @@ import com.aim.core.storage.SettingsStore
 import dagger.hilt.android.qualifiers.ApplicationContext
 import im.aim.sdk.AIMCall
 import im.aim.sdk.AIMGroupCall
+import io.livekit.android.room.Room
+import io.livekit.android.room.track.Track
+import io.livekit.android.room.track.VideoTrack
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -32,6 +37,12 @@ data class CallParticipantUi(
     val isLocal: Boolean = false,
 )
 
+data class LiveVideoTrack(
+    val identity: String,
+    val track: VideoTrack,
+    val local: Boolean = false,
+)
+
 data class ActiveCallUi(
     val callID: String,
     val groupCall: Boolean = false,
@@ -50,6 +61,10 @@ data class ActiveCallUi(
     val startedAt: Long = System.currentTimeMillis(),
     val answeredAt: Long = 0,
     val maxParticipants: Int = 9,
+    /** Official LiveKit SDK objects borrowed from the AAR media engine Room for native video rendering. */
+    val mediaRoom: Room? = null,
+    val localVideoTrack: VideoTrack? = null,
+    val remoteVideoTracks: List<LiveVideoTrack> = emptyList(),
 ) {
     val displayTitle: String get() = peerName.ifBlank { if (groupCall) "群通话" else peerID }
 }
@@ -108,6 +123,33 @@ class CallRepository @Inject constructor(
                         _state.value = _state.value.copy(active = _state.value.active?.copy(mediaConnected = mediaConnected))
                     }
                 }
+            }
+        }
+        // Bridge the LiveKit Room owned by AIMMediaEngine into native Compose video renderers.
+        scope.launch {
+            while (isActive) {
+                val active = _state.value.active
+                if (active != null) {
+                    val room = sdk.liveKitRoomOrNull()
+                    val local = if (room != null && active.video) {
+                        room.localParticipant.getTrackPublication(Track.Source.CAMERA)?.track as? VideoTrack
+                    } else null
+                    val remotes = if (room != null) {
+                        room.remoteParticipants.values.mapNotNull { p ->
+                            val track = p.getTrackPublication(Track.Source.CAMERA)?.track as? VideoTrack
+                            track?.let { LiveVideoTrack(p.identity?.toString().orEmpty(), it, false) }
+                        }
+                    } else emptyList()
+                    val connected = active.mediaConnected || room?.state == Room.State.CONNECTED
+                    val next = active.copy(
+                        mediaRoom = room,
+                        localVideoTrack = local,
+                        remoteVideoTracks = remotes,
+                        mediaConnected = connected,
+                    )
+                    if (next != active) _state.value = _state.value.copy(active = next)
+                }
+                delay(500)
             }
         }
     }

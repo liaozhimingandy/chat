@@ -29,19 +29,23 @@ import java.util.concurrent.atomic.AtomicLong
 import javax.inject.Inject
 import javax.inject.Singleton
 
+const val AIM_API_BASE = "https://api.im.openaim.cn"
+
 @Singleton
 class AimHttpApi @Inject constructor(
     @ApplicationContext private val context: Context,
 ) {
     private val jsonType = "application/json; charset=utf-8".toMediaType()
+    private val tls = AimTls.material(context)
     private val client = OkHttpClient.Builder()
+        .sslSocketFactory(tls.socketFactory, tls.trustManager)
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(30, TimeUnit.SECONDS)
         .writeTimeout(60, TimeUnit.SECONDS)
         .build()
     private val seq = AtomicLong(0)
 
-    @Volatile var baseUrl: String = "http://10.0.2.2:10002"
+    @Volatile var baseUrl: String = AIM_API_BASE
     @Volatile var token: String = ""
 
     fun configure(baseUrl: String, token: String? = null) {

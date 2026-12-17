@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Call
 import androidx.compose.material.icons.rounded.CallMade
 import androidx.compose.material.icons.rounded.CallReceived
@@ -37,13 +38,21 @@ import com.aim.core.model.CallHistoryEntry
 @Composable
 fun CallHistoryScreen(
     onCallBack: (peerID: String, video: Boolean) -> Unit,
+    onBack: (() -> Unit)? = null,
     viewModel: CallViewModel = hiltViewModel(),
 ) {
     val s by viewModel.state.collectAsState()
     Column(Modifier.fillMaxSize().statusBarsPadding()) {
-        Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp)) {
-            Text("通话", style = MaterialTheme.typography.headlineMedium)
-            Text("最近 ${s.history.size} 条本地通话记录 · 按账号保存在本机 DataStore", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+            if (onBack != null) {
+                androidx.compose.material3.IconButton(onClick = onBack) {
+                    Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "返回")
+                }
+            }
+            Column(Modifier.weight(1f).padding(horizontal = if (onBack != null) 0.dp else 8.dp)) {
+                Text("通话", style = MaterialTheme.typography.headlineMedium)
+                Text("最近 ${s.history.size} 条本地通话记录 · 按账号保存在本机 DataStore", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
         }
         if (s.history.isEmpty()) {
             AimEmptyState("暂无通话记录", "语音/视频通话结束后会记录在这里（按账号保存在本机）", Icons.Rounded.Call)

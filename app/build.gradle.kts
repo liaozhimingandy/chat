@@ -17,9 +17,13 @@ android {
         versionName = rootProject.extra["aimVersionName"] as String
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         buildConfigField("String", "AIM_APP_VERSION", "\"${rootProject.extra["aimVersionName"]}\"")
-        buildConfigField("String", "AIM_DEFAULT_API", "\"http://10.0.2.2:10002\"")
-        buildConfigField("String", "AIM_DEFAULT_WS", "\"ws://10.0.2.2:10001\"")
-        buildConfigField("String", "AIM_DEFAULT_BROKER", "\"http://10.0.2.2:3001\"")
+        buildConfigField("String", "AIM_DEFAULT_API", "\"https://api.im.openaim.cn\"")
+        buildConfigField("String", "AIM_DEFAULT_WS", "\"wss://ws.im.openaim.cn\"")
+        buildConfigField("String", "AIM_DEFAULT_BROKER", "\"https://api.im.openaim.cn\"")
+        ndk {
+            // AIM AAR ships arm64-v8a / armeabi-v7a / x86_64 only; x86 WebRTC lib from LiveKit is unused.
+            abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64")
+        }
     }
     buildTypes {
         debug {
@@ -61,6 +65,7 @@ dependencies {
     implementation(project(":feature:calls"))
     implementation(project(":feature:search"))
     implementation(project(":feature:profile"))
+    implementation(project(":feature:discovery"))
 
     implementation(platform("androidx.compose:compose-bom:2024.06.00"))
     implementation("androidx.compose.ui:ui")

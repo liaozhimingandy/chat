@@ -77,6 +77,21 @@ class AimSdkManager @Inject constructor(
     fun currentUserID(): String = loginUserID
     fun currentClientOrNull(): AIMClient? = client
 
+    /**
+     * LiveKit Room instance created by the AAR's AIMMediaEngine (private field `room`).
+     * The AAR does not expose a public Room/Track/VideoRenderer API, so the native RTC
+     * adapter reads the same Room instance via reflection to attach official LiveKit
+     * renderers and observe tracks without opening a duplicate connection/identity.
+     */
+    fun liveKitRoomOrNull(): io.livekit.android.room.Room? {
+        val engine = mediaEngine ?: return null
+        return runCatching {
+            val field = engine.javaClass.getDeclaredField("room")
+            field.isAccessible = true
+            field.get(engine) as? io.livekit.android.room.Room
+        }.getOrNull()
+    }
+
     suspend fun ensureClient(): AIMClient = clientMutex.withLock {
         client?.let { return@withLock it }
         synchronized(stateLock) { _connectionState.value = SdkConnectionState.INITIALIZING }

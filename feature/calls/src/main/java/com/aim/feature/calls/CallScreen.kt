@@ -40,6 +40,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -49,6 +50,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
@@ -56,6 +58,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
 import androidx.hilt.navigation.compose.hiltViewModel
 import com.aim.core.common.AimFormat
 import com.aim.core.design.components.AimAvatar
@@ -67,6 +70,10 @@ import com.aim.core.design.theme.AimShapes
 import com.aim.core.rtc.ActiveCallUi
 import com.aim.core.rtc.CallParticipantUi
 import com.aim.core.rtc.IncomingCallUi
+import com.aim.core.rtc.LiveVideoTrack
+import io.livekit.android.renderer.SurfaceViewRenderer
+import io.livekit.android.room.Room
+import io.livekit.android.room.track.VideoTrack
 import kotlinx.coroutines.delay
 
 @Composable
@@ -129,62 +136,34 @@ fun CallScreen(
 
             Spacer(Modifier.height(12.dp))
 
-            if (active.groupCall || active.participants.isNotEmpty()) {
-                if (active.video) {
-                    Box(
-                        Modifier.fillMaxWidth().weight(1f, fill = false).height(190.dp).background(Color(0xFF1B2228), AimShapes.lg),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.padding(16.dp)) {
-                            Icon(Icons.Rounded.Videocam, null, tint = Color.White.copy(alpha = 0.7f), modifier = Modifier.size(36.dp))
-                            Spacer(Modifier.height(8.dp))
-                            Text("视频画面渲染受限", color = Color.White, style = MaterialTheme.typography.titleSmall)
-                            Text(
-                                "AAR 的 AIMMediaEngine 未公开 Room / Track / VideoRenderer，客户端无法把远端/本地视频帧渲染到原生画面；已暴露的媒体控制（麦克风、摄像头、扬声器、切换摄像头）与业务/媒体状态仍真实可用。",
-                                color = Color.White.copy(alpha = 0.65f), style = MaterialTheme.typography.bodySmall, textAlign = TextAlign.Center,
-                            )
-                        }
-                    }
-                    Spacer(Modifier.height(10.dp))
-                }
-                Text(
-                    if (active.groupCall) "参与者 ${active.participants.size}/${active.maxParticipants}（点击非本人成员可尝试移出，由服务端权限校验）" else "通话对端",
-                    color = Color.White.copy(alpha = 0.7f), style = MaterialTheme.typography.labelMedium,
-                )
-                Spacer(Modifier.height(6.dp))
-                if (active.groupCall) {
-                    LazyVerticalGrid(columns = GridCells.Fixed(3), modifier = Modifier.fillMaxWidth().weight(1f), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        items(active.participants, key = { it.userID + "_" + it.deviceID }) { p ->
-                            ParticipantCard(p, video = active.video) {
-                                if (!p.isLocal) removeTarget = p
-                            }
-                        }
-                    }
-                } else {
-                    Column(Modifier.fillMaxWidth().weight(1f), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
-                        AimAvatar(active.peerName.ifBlank { active.peerID }, null, size = 110.dp)
-                        Spacer(Modifier.height(14.dp))
-                        Text(active.peerName.ifBlank { active.peerID }, color = Color.White, style = MaterialTheme.typography.titleLarge)
-                        if (active.video) {
-                            Spacer(Modifier.height(8.dp))
-                            Text(
-                                "视频画面渲染受限：AAR 未暴露 Track / VideoRenderer；本地视频采集开关与媒体连接状态可用。",
-                                color = Color.White.copy(alpha = 0.6f), style = MaterialTheme.typography.bodySmall, textAlign = TextAlign.Center, modifier = Modifier.padding(horizontal = 24.dp),
-                            )
-                        }
-                    }
-                }
+            if (active.video) {
+                VideoCallStage(active, Modifier.fillMaxWidth().weight(1f))
             } else {
                 Column(Modifier.fillMaxWidth().weight(1f), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
                     AimAvatar(active.peerName.ifBlank { active.peerID }, null, size = 110.dp)
                     Spacer(Modifier.height(14.dp))
                     Text(active.peerName.ifBlank { active.peerID }, color = Color.White, style = MaterialTheme.typography.titleLarge)
-                    if (active.video) {
-                        Spacer(Modifier.height(8.dp))
-                        Text(
-                            "视频画面渲染受限：AAR 未暴露 Track / VideoRenderer；本地视频采集开关与媒体连接状态可用。",
-                            color = Color.White.copy(alpha = 0.6f), style = MaterialTheme.typography.bodySmall, textAlign = TextAlign.Center, modifier = Modifier.padding(horizontal = 24.dp),
-                        )
+                }
+            }
+
+            if (active.groupCall) {
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    "参与者 ${active.participants.size}/${active.maxParticipants}（点击非本人成员可尝试移出，由服务端权限校验）",
+                    color = Color.White.copy(alpha = 0.7f), style = MaterialTheme.typography.labelMedium,
+                )
+                Spacer(Modifier.height(6.dp))
+                LazyVerticalGrid(
+                    columns = GridCells.Fixed(3),
+                    modifier = Modifier.fillMaxWidth().height(118.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    items(active.participants, key = { it.userID + "_" + it.deviceID }) { p ->
+                        val track = trackFor(active, p)
+                        ParticipantCard(p, video = active.video, track = track, room = active.mediaRoom) {
+                            if (!p.isLocal) removeTarget = p
+                        }
                     }
                 }
             }
@@ -236,20 +215,112 @@ fun CallScreen(
 }
 
 @Composable
-private fun ParticipantCard(p: CallParticipantUi, video: Boolean, onClick: () -> Unit) {
+private fun VideoCallStage(active: ActiveCallUi, modifier: Modifier = Modifier) {
+    val remote = active.remoteVideoTracks.firstOrNull()
+    Box(modifier.background(Color(0xFF0B0F13), AimShapes.lg), contentAlignment = Alignment.Center) {
+        if (remote != null) {
+            LiveKitVideoSurface(remote.track, active.mediaRoom, Modifier.fillMaxSize(), mirror = false)
+            Text(
+                "远端 · ${remote.identity}",
+                color = Color.White.copy(alpha = 0.75f), style = MaterialTheme.typography.labelSmall,
+                modifier = Modifier.align(Alignment.TopStart).padding(8.dp),
+            )
+        } else {
+            Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.padding(16.dp)) {
+                AimAvatar(active.peerName.ifBlank { active.peerID }, null, size = 96.dp)
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    if (active.mediaConnected) "等待远端视频轨道…" else "正在连接 LiveKit 媒体…",
+                    color = Color.White.copy(alpha = 0.85f), style = MaterialTheme.typography.titleSmall,
+                )
+                Text(
+                    active.peerName.ifBlank { active.peerID },
+                    color = Color.White.copy(alpha = 0.55f), style = MaterialTheme.typography.bodySmall,
+                )
+            }
+        }
+        if (active.localVideoTrack != null) {
+            Box(
+                Modifier.align(Alignment.BottomEnd).padding(10.dp).size(width = 96.dp, height = 136.dp)
+                    .clip(RoundedCornerShape(10.dp)).background(Color(0xFF1B2228)),
+            ) {
+                LiveKitVideoSurface(active.localVideoTrack, active.mediaRoom, Modifier.fillMaxSize(), mirror = true)
+                Text(
+                    "我", color = Color.White, style = MaterialTheme.typography.labelSmall,
+                    modifier = Modifier.align(Alignment.BottomStart).padding(4.dp),
+                )
+            }
+        }
+    }
+}
+
+private fun trackFor(active: ActiveCallUi, p: CallParticipantUi): VideoTrack? {
+    if (!active.video) return null
+    if (p.isLocal) return active.localVideoTrack
+    val remote: LiveVideoTrack? = active.remoteVideoTracks.firstOrNull {
+        it.identity == p.identity || (p.identity.isNotBlank() && it.identity == p.identity) || it.identity.startsWith(p.userID)
+    }
+    return remote?.track
+}
+
+@Composable
+private fun LiveKitVideoSurface(
+    track: VideoTrack?,
+    room: Room?,
+    modifier: Modifier = Modifier,
+    mirror: Boolean = false,
+) {
+    var renderer by remember { mutableStateOf<SurfaceViewRenderer?>(null) }
+    AndroidView(
+        modifier = modifier,
+        factory = { ctx ->
+            SurfaceViewRenderer(ctx).also { view ->
+                runCatching {
+                    view.setMirror(mirror)
+                    view.setEnableHardwareScaler(true)
+                    room?.initVideoRenderer(view)
+                }
+                renderer = view
+            }
+        },
+        update = { view ->
+            runCatching { view.setMirror(mirror) }
+        },
+    )
+    DisposableEffect(track, renderer) {
+        val r = renderer
+        if (track != null && r != null) runCatching { track.addRenderer(r) }
+        onDispose { if (track != null && r != null) runCatching { track.removeRenderer(r) } }
+    }
+    DisposableEffect(Unit) {
+        onDispose {
+            runCatching { renderer?.release() }
+            renderer = null
+        }
+    }
+}
+
+@Composable
+private fun ParticipantCard(p: CallParticipantUi, video: Boolean, track: VideoTrack?, room: Room?, onClick: () -> Unit) {
     Surface(
         shape = RoundedCornerShape(14.dp),
         color = Color(0xFF1B2228),
         modifier = Modifier.fillMaxWidth().height(118.dp).clickable(enabled = !p.isLocal, onClick = onClick),
     ) {
-        Column(Modifier.fillMaxSize().padding(8.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
-            AimAvatar(p.userID, null, size = 46.dp)
-            Spacer(Modifier.height(6.dp))
+        Box(Modifier.fillMaxSize()) {
+            if (video && track != null) {
+                LiveKitVideoSurface(track, room, Modifier.fillMaxSize(), mirror = p.isLocal)
+            } else {
+                Column(Modifier.fillMaxSize().padding(8.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
+                    AimAvatar(p.userID, null, size = 46.dp)
+                    if (video) Text("等待视频…", color = Color.White.copy(alpha = 0.5f), style = MaterialTheme.typography.labelSmall, fontSize = 10.sp)
+                }
+            }
             Text(
                 (if (p.isLocal) "我" else p.userID) + if (p.stateName.isNotBlank()) " · ${p.stateName}" else "",
                 color = Color.White, style = MaterialTheme.typography.labelSmall, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.align(Alignment.BottomStart).padding(6.dp),
             )
-            if (video) Text("无画面（渲染受限）", color = Color.White.copy(alpha = 0.5f), style = MaterialTheme.typography.labelSmall, fontSize = 10.sp)
         }
     }
 }

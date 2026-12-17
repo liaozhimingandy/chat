@@ -11,8 +11,8 @@ import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Call
 import androidx.compose.material.icons.rounded.ChatBubble
+import androidx.compose.material.icons.rounded.Explore
 import androidx.compose.material.icons.rounded.People
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material3.Badge
@@ -53,6 +53,7 @@ import com.aim.feature.contacts.ContactDetailScreen
 import com.aim.feature.contacts.ContactsScreen
 import com.aim.feature.contacts.GroupDetailScreen
 import com.aim.feature.conversations.ConversationsScreen
+import com.aim.feature.discovery.DiscoveryScreen
 import com.aim.feature.profile.ProfileScreen
 import com.aim.feature.search.SearchScreen
 import dagger.hilt.android.AndroidEntryPoint
@@ -138,6 +139,13 @@ private fun MainNavigation(
                     onOpenContact = { userID -> navController.navigate("contact/$userID") },
                     onOpenGroup = { groupID -> navController.navigate("group/$groupID") },
                     onCallBack = { peerID, video -> viewModel.startSingle(peerID, video) },
+                    onOpenCallHistory = { navController.navigate("calls") },
+                )
+            }
+            composable("calls") {
+                CallHistoryScreen(
+                    onCallBack = { peerID, video -> viewModel.startSingle(peerID, video) },
+                    onBack = { navController.popBackStack() },
                 )
             }
             composable(
@@ -202,7 +210,7 @@ private fun MainNavigation(
 private enum class MainTab(val label: String, val route: String) {
     CHATS("消息", "chats"),
     CONTACTS("通讯录", "contacts"),
-    CALLS("通话", "calls"),
+    DISCOVERY("发现", "discovery"),
     PROFILE("我的", "profile"),
 }
 
@@ -214,6 +222,7 @@ private fun MainTabs(
     onOpenContact: (String) -> Unit,
     onOpenGroup: (String) -> Unit,
     onCallBack: (String, Boolean) -> Unit,
+    onOpenCallHistory: () -> Unit,
 ) {
     var selectedTab by rememberSaveable { mutableStateOf(MainTab.CHATS.name) }
     val tab = runCatching { MainTab.valueOf(selectedTab) }.getOrDefault(MainTab.CHATS)
@@ -223,7 +232,7 @@ private fun MainTabs(
             when (tab) {
                 MainTab.CHATS -> ConversationsScreen(onOpenChat = onOpenChat, onOpenSearch = onOpenSearch)
                 MainTab.CONTACTS -> ContactsScreen(onOpenContact = onOpenContact, onOpenGroup = onOpenGroup)
-                MainTab.CALLS -> CallHistoryScreen(onCallBack = onCallBack)
+                MainTab.DISCOVERY -> DiscoveryScreen(onOpenCallHistory = onOpenCallHistory)
                 MainTab.PROFILE -> ProfileScreen(
                     appVersion = BuildConfig.AIM_APP_VERSION,
                     onLogoutDone = { selectedTab = MainTab.CHATS.name },
@@ -257,6 +266,6 @@ private fun MainTabs(
 private fun tabIcon(tab: MainTab): androidx.compose.ui.graphics.vector.ImageVector = when (tab) {
     MainTab.CHATS -> Icons.Rounded.ChatBubble
     MainTab.CONTACTS -> Icons.Rounded.People
-    MainTab.CALLS -> Icons.Rounded.Call
+    MainTab.DISCOVERY -> Icons.Rounded.Explore
     MainTab.PROFILE -> Icons.Rounded.Person
 }

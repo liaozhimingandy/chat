@@ -41,6 +41,18 @@ class SettingsStore @Inject constructor(
     val notificationsEnabled: Flow<Boolean> = store.data.map { it[KEY_NOTIFY] ?: true }
     val dndEnabled: Flow<Boolean> = store.data.map { it[KEY_DND] ?: false }
 
+    val discoveryOrder: Flow<List<String>> = store.data.map { p ->
+        val saved = p[KEY_DISCOVERY_ORDER]?.split(",")?.filter { it.isNotBlank() }.orEmpty()
+        val merged = saved.filter { it in DEFAULT_DISCOVERY_ORDER }.toMutableList()
+        DEFAULT_DISCOVERY_ORDER.filterNot { it in merged }.forEach { merged += it }
+        merged
+    }
+    val discoveryHidden: Flow<Set<String>> = store.data.map { p ->
+        p[KEY_DISCOVERY_HIDDEN]?.split(",")?.filter { it.isNotBlank() }?.toSet().orEmpty()
+    }
+    suspend fun setDiscoveryOrder(order: List<String>) { store.edit { it[KEY_DISCOVERY_ORDER] = order.joinToString(",") } }
+    suspend fun setDiscoveryHidden(hidden: Set<String>) { store.edit { it[KEY_DISCOVERY_HIDDEN] = hidden.joinToString(",") } }
+
     suspend fun serverConfigOnce(): ServerConfig = serverConfig.first()
 
     suspend fun updateServerConfig(config: ServerConfig) {
@@ -167,14 +179,17 @@ class SettingsStore @Inject constructor(
     private fun callKey(userID: String) = stringPreferencesKey("calls_${hash(userID)}")
 
     companion object {
-        const val DEFAULT_API = "http://10.0.2.2:10002"
-        const val DEFAULT_WS = "ws://10.0.2.2:10001"
-        const val DEFAULT_BROKER = "http://10.0.2.2:3001"
+        const val DEFAULT_API = "https://api.im.openaim.cn"
+        const val DEFAULT_WS = "wss://ws.im.openaim.cn"
+        const val DEFAULT_BROKER = "https://api.im.openaim.cn"
         private val KEY_API = stringPreferencesKey("server_api")
         private val KEY_WS = stringPreferencesKey("server_ws")
         private val KEY_BROKER = stringPreferencesKey("server_broker")
         private val KEY_THEME = stringPreferencesKey("theme_mode")
         private val KEY_NOTIFY = booleanPreferencesKey("notifications_enabled")
         private val KEY_DND = booleanPreferencesKey("dnd_enabled")
+        private val KEY_DISCOVERY_ORDER = stringPreferencesKey("discovery_order")
+        private val KEY_DISCOVERY_HIDDEN = stringPreferencesKey("discovery_hidden")
+        val DEFAULT_DISCOVERY_ORDER = listOf("calls", "miniapps", "moments", "circles", "services", "explore")
     }
 }

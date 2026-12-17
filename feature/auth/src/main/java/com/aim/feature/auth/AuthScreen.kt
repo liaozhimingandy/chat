@@ -168,7 +168,7 @@ fun AuthScreen(viewModel: AuthViewModel = hiltViewModel()) {
                     Column(Modifier.padding(16.dp)) {
                         Text("服务端地址", style = MaterialTheme.typography.titleMedium)
                         Spacer(Modifier.height(4.dp))
-                        Text("默认指向 Android 模拟器宿主 10.0.2.2；真机请改为局域网/公网可访问地址。", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text("正式环境默认使用 https://api.im.openaim.cn 与 wss://ws.im.openaim.cn，并通过内置 AIM 根 CA 校验 TLS。", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         Spacer(Modifier.height(10.dp))
                         AimTextField(form.apiUrl, viewModel::setApiUrl, label = "AIM API（HTTP）")
                         Spacer(Modifier.height(8.dp))

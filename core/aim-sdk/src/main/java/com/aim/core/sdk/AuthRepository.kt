@@ -46,6 +46,7 @@ class AuthRepository @Inject constructor(
             sdk.signals.collect { signal ->
                 when (signal.type) {
                     "im.conn.kicked_offline" -> onKickedOffline()
+                    "OnUserTokenExpired", "OnUserTokenInvalid", "im.conn.user_token_expired", "im.conn.user_token_invalid" -> onTokenExpired()
                     "rtc.token.expiring" -> Unit // LiveKit token refresh is owned by Core/Engine; no client token refresh endpoint.
                 }
             }
@@ -205,5 +206,13 @@ class AuthRepository @Inject constructor(
         runCatching { sdk.logout() }
         vault.remove(current.user.userID)
         _state.value = SessionState.SignedOut(vault.sessions(), "账号已在其他设备登录，请重新登录")
+    }
+
+    /** AIM Server currently exposes no user-token refresh endpoint; fail closed and require re-authentication. */
+    private suspend fun onTokenExpired() {
+        val current = _state.value as? SessionState.SignedIn ?: return
+        runCatching { sdk.logout() }
+        vault.remove(current.user.userID)
+        _state.value = SessionState.SignedOut(vault.sessions(), "登录 Token 已过期或失效，请重新登录")
     }
 }
