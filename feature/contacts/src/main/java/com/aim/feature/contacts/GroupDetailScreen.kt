@@ -1,0 +1,263 @@
+package com.aim.feature.contacts
+
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Call
+import androidx.compose.material.icons.rounded.ChatBubble
+import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.ExitToApp
+import androidx.compose.material.icons.rounded.GroupAdd
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Videocam
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.hilt.navigation.compose.hiltViewModel
+import com.aim.core.design.components.AimAvatar
+import com.aim.core.design.components.AimBannerTone
+import com.aim.core.design.components.AimConfirmDialog
+import com.aim.core.design.components.AimEmptyState
+import com.aim.core.design.components.AimErrorState
+import com.aim.core.design.components.AimGroupAvatar
+import com.aim.core.design.components.AimInfoBanner
+import com.aim.core.design.components.AimLoading
+import com.aim.core.design.components.AimSecondaryButton
+import com.aim.core.design.components.AimSectionCard
+import com.aim.core.design.components.AimSettingsRow
+import com.aim.core.design.components.AimTextField
+import com.aim.core.design.components.AimTopBar
+import com.aim.core.design.theme.AimShapes
+import com.aim.core.model.GroupMember
+
+@Composable
+fun GroupDetailScreen(
+    onBack: () -> Unit,
+    onOpenChat: (String) -> Unit,
+    onStartGroupCall: (String, Boolean) -> Unit,
+    viewModel: GroupDetailViewModel = hiltViewModel(),
+) {
+    val s by viewModel.state.collectAsState()
+    var showEdit by remember { mutableStateOf(false) }
+    var showInvite by remember { mutableStateOf(false) }
+    var showQuitConfirm by remember { mutableStateOf(false) }
+    var showDismissConfirm by remember { mutableStateOf(false) }
+    var selectedMember by remember { mutableStateOf<GroupMember?>(null) }
+    var kickTarget by remember { mutableStateOf<GroupMember?>(null) }
+    var transferTarget by remember { mutableStateOf<GroupMember?>(null) }
+
+    var editName by remember { mutableStateOf("") }
+    var editFace by remember { mutableStateOf("") }
+    var editIntro by remember { mutableStateOf("") }
+    var editNotice by remember { mutableStateOf("") }
+    var inviteIDs by remember { mutableStateOf("") }
+    var inviteReason by remember { mutableStateOf("") }
+
+    LaunchedEffect(s.finished) { if (s.finished) onBack() }
+
+    Column(Modifier.fillMaxSize()) {
+        AimTopBar(
+            title = s.detail.group?.groupName?.ifBlank { viewModel.groupID } ?: "群资料",
+            subtitle = "群 ID ${viewModel.groupID}",
+            onBack = onBack,
+            actions = { androidx.compose.material3.IconButton(onClick = viewModel::refresh) { Icon(Icons.Rounded.Refresh, contentDescription = "刷新") } },
+        )
+        when {
+            s.detail.loading && s.detail.group == null -> AimLoading("正在加载群资料…")
+            s.detail.error != null && s.detail.group == null -> AimErrorState(s.detail.error ?: "", onRetry = viewModel::refresh)
+            s.detail.group == null -> AimEmptyState("未找到群资料", "当前账号可能已不在该群", Icons.Rounded.GroupAdd, actionLabel = "重试", onAction = viewModel::refresh)
+            else -> {
+                val group = s.detail.group!!
+                Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    if (s.notice != null) AimInfoBanner(s.notice ?: "", tone = AimBannerTone.SUCCESS, actionLabel = "关闭", onAction = viewModel::clearMessage)
+                    if (s.error != null) AimInfoBanner(s.error ?: "", tone = AimBannerTone.ERROR, actionLabel = "关闭", onAction = viewModel::clearMessage)
+
+                    AimSectionCard {
+                        Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
+                            AimGroupAvatar(listOf(group.groupName.ifBlank { "群" }), size = 82.dp)
+                            Spacer(Modifier.height(10.dp))
+                            Text(group.groupName.ifBlank { group.groupID }, style = MaterialTheme.typography.headlineSmall)
+                            Text("${group.memberCount} 名成员 · 你在本群角色：${roleName(s.myRole)}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            if (group.introduction.isNotBlank()) {
+                                Spacer(Modifier.height(6.dp))
+                                Text(group.introduction, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                            Spacer(Modifier.height(14.dp))
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                AimSecondaryButton("发消息", { onOpenChat(group.groupID) }, modifier = Modifier.weight(1f), icon = Icons.Rounded.ChatBubble)
+                                AimSecondaryButton("语音", { onStartGroupCall(group.groupID, false) }, modifier = Modifier.weight(1f), icon = Icons.Rounded.Call)
+                                AimSecondaryButton("视频", { onStartGroupCall(group.groupID, true) }, modifier = Modifier.weight(1f), icon = Icons.Rounded.Videocam)
+                            }
+                        }
+                    }
+
+                    AimSectionCard(title = "群公告") {
+                        if (group.notification.isBlank()) {
+                            Text("暂无群公告", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        } else {
+                            Text(group.notification, style = MaterialTheme.typography.bodyMedium)
+                        }
+                    }
+
+                    AimSectionCard(title = "群管理（HTTP API 服务端校验角色）") {
+                        if (s.isAdmin) {
+                            AimSettingsRow(Icons.Rounded.Edit, "编辑群资料", "群名称、头像、简介、群公告", onClick = {
+                                editName = group.groupName; editFace = group.faceURL; editIntro = group.introduction; editNotice = group.notification
+                                showEdit = true
+                            })
+                            AimSettingsRow(Icons.Rounded.GroupAdd, "邀请成员", "邀请用户 ID 加入本群", onClick = { inviteIDs = ""; inviteReason = ""; showInvite = true })
+                        }
+                        if (s.isOwner) {
+                            AimSettingsRow(Icons.Rounded.Delete, "解散群聊", "仅群主可解散，操作不可恢复", onClick = { showDismissConfirm = true })
+                        }
+                        AimSettingsRow(Icons.Rounded.ExitToApp, "退出群聊", if (s.isOwner) "群主退出前需先转让群主或解散群聊（由服务端校验）" else "退出后将不再接收该群消息", onClick = { showQuitConfirm = true })
+                    }
+
+                    AimSectionCard(title = "群成员（${s.detail.members.size}）") {
+                        if (s.detail.members.isEmpty()) {
+                            Text("暂无成员列表", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        } else {
+                            s.detail.members.forEach { member ->
+                                Row(
+                                    Modifier.fillMaxWidth().clickable(enabled = s.isOwner || s.isAdmin) { selectedMember = member }.padding(vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    AimAvatar(member.displayName, member.faceURL, size = 42.dp)
+                                    Spacer(Modifier.width(10.dp))
+                                    Column(Modifier.weight(1f)) {
+                                        Text(
+                                            member.displayName.ifBlank { member.userID } + if (member.userID == s.myID) "（我）" else "",
+                                            style = MaterialTheme.typography.titleSmall,
+                                            fontWeight = FontWeight.Medium,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                        Text(member.userID + if (member.muted) " · 禁言" else "", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    }
+                                    RoleTag(member.roleLevel)
+                                }
+                            }
+                        }
+                    }
+                    Spacer(Modifier.height(28.dp))
+                }
+            }
+        }
+    }
+
+    if (showEdit) {
+        AlertDialog(
+            onDismissRequest = { showEdit = false },
+            title = { Text("编辑群资料") },
+            text = {
+                Column {
+                    AimTextField(editName, { editName = it }, label = "群名称")
+                    Spacer(Modifier.height(6.dp))
+                    AimTextField(editFace, { editFace = it }, label = "群头像 URL")
+                    Spacer(Modifier.height(6.dp))
+                    AimTextField(editIntro, { editIntro = it }, label = "群简介", singleLine = false)
+                    Spacer(Modifier.height(6.dp))
+                    AimTextField(editNotice, { editNotice = it }, label = "群公告", singleLine = false)
+                }
+            },
+            confirmButton = { TextButton(enabled = !s.busy && editName.isNotBlank(), onClick = {
+                viewModel.updateGroup(editName, editFace, editIntro, editNotice); showEdit = false
+            }) { Text("保存") } },
+            dismissButton = { TextButton(onClick = { showEdit = false }) { Text("取消") } },
+            shape = AimShapes.lg,
+        )
+    }
+    if (showInvite) {
+        AlertDialog(
+            onDismissRequest = { showInvite = false },
+            title = { Text("邀请成员") },
+            text = {
+                Column {
+                    AimTextField(inviteIDs, { inviteIDs = it }, label = "用户 ID（逗号分隔）", placeholder = "u1,u2")
+                    Spacer(Modifier.height(8.dp))
+                    AimTextField(inviteReason, { inviteReason = it }, label = "邀请理由（可选）")
+                }
+            },
+            confirmButton = { TextButton(enabled = !s.busy && inviteIDs.isNotBlank(), onClick = { viewModel.invite(inviteIDs, inviteReason); showInvite = false }) { Text("邀请") } },
+            dismissButton = { TextButton(onClick = { showInvite = false }) { Text("取消") } },
+            shape = AimShapes.lg,
+        )
+    }
+    selectedMember?.let { m ->
+        val isSelf = m.userID == s.myID
+        AlertDialog(
+            onDismissRequest = { selectedMember = null },
+            title = { Text(m.displayName.ifBlank { m.userID }) },
+            text = {
+                Column {
+                    Text("角色：${roleName(m.roleLevel)} · ${m.userID}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Spacer(Modifier.height(10.dp))
+                    if (s.isOwner && !isSelf && m.roleLevel < 100) {
+                        TextButton(onClick = { viewModel.setRole(m.userID, m.roleLevel < 60); selectedMember = null }, modifier = Modifier.fillMaxWidth()) {
+                            Text(if (m.roleLevel < 60) "设为管理员" else "取消管理员")
+                        }
+                        TextButton(onClick = { transferTarget = m; selectedMember = null }, modifier = Modifier.fillMaxWidth()) {
+                            Text("转让群主给该成员", color = MaterialTheme.colorScheme.error)
+                        }
+                    }
+                    if (viewModel.canKick(m)) {
+                        TextButton(onClick = { kickTarget = m; selectedMember = null }, modifier = Modifier.fillMaxWidth()) {
+                            Text("移出群聊", color = MaterialTheme.colorScheme.error)
+                        }
+                    }
+                    if (!s.isOwner && (!s.isAdmin || isSelf || m.roleLevel >= 60)) {
+                        Text("你没有管理该成员的权限", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { selectedMember = null }) { Text("关闭") } },
+            shape = AimShapes.lg,
+        )
+    }
+    kickTarget?.let { m ->
+        AimConfirmDialog("移出群聊", "确定将「${m.displayName.ifBlank { m.userID }}」移出群聊？", "移出", danger = true, onConfirm = { viewModel.kick(m.userID); kickTarget = null }, onDismiss = { kickTarget = null })
+    }
+    transferTarget?.let { m ->
+        AimConfirmDialog("转让群主", "确定将群主转让给「${m.displayName.ifBlank { m.userID }}」？转让后你将成为普通成员。", "确认转让", danger = true, onConfirm = { viewModel.transferOwner(m.userID); transferTarget = null }, onDismiss = { transferTarget = null })
+    }
+    if (showQuitConfirm) {
+        AimConfirmDialog("退出群聊", "确定退出该群聊？", "退出", danger = true, onConfirm = { showQuitConfirm = false; viewModel.quit() }, onDismiss = { showQuitConfirm = false })
+    }
+    if (showDismissConfirm) {
+        AimConfirmDialog("解散群聊", "确定解散该群聊？所有成员将被移出且无法恢复。", "解散", danger = true, onConfirm = { showDismissConfirm = false; viewModel.dismiss() }, onDismiss = { showDismissConfirm = false })
+    }
+}
+
+@Composable
+private fun RoleTag(level: Int) {
+    val label = when { level >= 100 -> "群主"; level >= 60 -> "管理员"; else -> "成员" }
+    val color = when { level >= 100 -> MaterialTheme.colorScheme.error; level >= 60 -> MaterialTheme.colorScheme.primary; else -> MaterialTheme.colorScheme.onSurfaceVariant }
+    Text(label, style = MaterialTheme.typography.labelSmall, color = color, fontWeight = FontWeight.SemiBold)
+}
+
+private fun roleName(level: Int): String = when { level >= 100 -> "群主"; level >= 60 -> "管理员"; else -> "成员" }

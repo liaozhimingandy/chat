@@ -1,0 +1,225 @@
+package com.aim.core.model
+
+import org.json.JSONObject
+
+data class AimUser(
+    val userID: String,
+    val nickname: String = "",
+    val faceURL: String = "",
+    val createTime: Long = 0,
+) {
+    val displayName: String get() = nickname.ifBlank { userID }
+}
+
+data class AppSession(
+    val userID: String,
+    val token: String,
+    val nickname: String = "",
+    val faceURL: String = "",
+    val expiresAt: Long = 0,
+)
+
+data class ServerConfig(
+    val apiUrl: String,
+    val wsUrl: String,
+    val brokerUrl: String,
+)
+
+object ConversationIds {
+    fun direct(a: String, b: String): String {
+        val pair = listOf(a, b).sorted()
+        return "si_${pair[0]}_${pair[1]}"
+    }
+
+    fun group(groupID: String): String = "sg_$groupID"
+
+    fun isGroup(conversationID: String): Boolean = conversationID.startsWith("sg_")
+
+    fun peerOf(conversationID: String, me: String): String {
+        if (!conversationID.startsWith("si_")) return ""
+        val rest = conversationID.removePrefix("si_")
+        val names = rest.split("_", limit = 2)
+        return when {
+            names.size < 2 -> ""
+            names[0] == me -> names[1]
+            names[1] == me -> names[0]
+            else -> names.getOrElse(1) { "" }
+        }
+    }
+
+    fun groupIdOf(conversationID: String): String =
+        if (isGroup(conversationID)) conversationID.removePrefix("sg_") else ""
+}
+
+data class ConversationItem(
+    val conversationID: String,
+    val isGroup: Boolean,
+    val peerID: String,
+    val title: String,
+    val faceURL: String = "",
+    val unreadCount: Int = 0,
+    val isPinned: Boolean = false,
+    val muted: Boolean = false,
+    val draft: String = "",
+    val preview: String = "",
+    val previewTime: Long = 0,
+    val failed: Boolean = false,
+    val memberNames: List<String> = emptyList(),
+)
+
+data class Friend(
+    val friendUserID: String,
+    val nickname: String = "",
+    val faceURL: String = "",
+    val remark: String = "",
+    val isPinned: Boolean = false,
+    val ex: String = "",
+    val createTime: Long = 0,
+) {
+    val displayName: String get() = remark.ifBlank { nickname.ifBlank { friendUserID } }
+    val tags: List<String>
+        get() = runCatching {
+            val obj = JSONObject(ex)
+            val arr = obj.optJSONArray("tags") ?: return@runCatching emptyList()
+            (0 until arr.length()).map { arr.optString(it) }.filter { it.isNotBlank() }
+        }.getOrDefault(emptyList())
+    val groupName: String
+        get() = runCatching { JSONObject(ex).optString("groupName") }.getOrDefault("")
+}
+
+data class FriendRequest(
+    val fromUserID: String,
+    val toUserID: String,
+    val nickname: String = "",
+    val faceURL: String = "",
+    val reqMsg: String = "",
+    val handleResult: Int = 0,
+    val createTime: Long = 0,
+) {
+    val pending: Boolean get() = handleResult == 0
+}
+
+data class GroupInfo(
+    val groupID: String,
+    val groupName: String = "",
+    val faceURL: String = "",
+    val ownerUserID: String = "",
+    val memberCount: Int = 0,
+    val introduction: String = "",
+    val notification: String = "",
+    val createTime: Long = 0,
+    val groupType: Int = 0,
+    val status: Int = 0,
+) {
+    val displayName: String get() = groupName.ifBlank { groupID }
+}
+
+data class GroupMember(
+    val groupID: String,
+    val userID: String,
+    val nickname: String = "",
+    val faceURL: String = "",
+    val roleLevel: Int = 20,
+    val joinTime: Long = 0,
+    val muteEndTime: Long = 0,
+) {
+    val displayName: String get() = nickname.ifBlank { userID }
+    val isOwner: Boolean get() = roleLevel == 100
+    val isAdmin: Boolean get() = roleLevel == 60
+    val roleLabel: String get() = when (roleLevel) { 100 -> "群主"; 60 -> "管理员"; else -> "成员" }
+    val muted: Boolean get() = muteEndTime > System.currentTimeMillis()
+}
+
+data class UploadedMedia(
+    val url: String,
+    val name: String,
+    val size: Long,
+    val mime: String,
+)
+
+data class CallHistoryEntry(
+    val callID: String,
+    val peerID: String = "",
+    val peerName: String = "",
+    val groupID: String = "",
+    val groupName: String = "",
+    val video: Boolean = false,
+    val outgoing: Boolean = true,
+    val groupCall: Boolean = false,
+    val status: String = "ended",
+    val startedAt: Long = System.currentTimeMillis(),
+    val endedAt: Long = 0,
+    val durationSeconds: Long = 0,
+    val endReason: String = "",
+)
+
+object ContentTypes {
+    const val TEXT = 101
+    const val PICTURE = 102
+    const val VOICE = 103
+    const val VIDEO = 104
+    const val FILE = 105
+    const val AT_TEXT = 106
+    const val MERGER = 107
+    const val CARD = 108
+    const val LOCATION = 109
+    const val CUSTOM = 110
+    const val REVOKE = 111
+    const val TYPING = 113
+    const val QUOTE = 114
+    const val ADVANCED_TEXT = 117
+    const val MARKDOWN = 118
+    const val VOICE_CALL = 123
+    const val VIDEO_CALL = 124
+}
+
+object MessageStatus {
+    const val SENDING = 1
+    const val SENT = 2
+    const val FAILED = 3
+}
+
+data class ChatMessage(
+    val clientMsgID: String,
+    val serverMsgID: String,
+    val sendID: String,
+    val recvID: String,
+    val groupID: String,
+    val sessionType: Int,
+    val contentType: Int,
+    val content: String,
+    val sendTime: Long,
+    val status: Int,
+    val senderNickname: String = "",
+    val senderFaceURL: String = "",
+    val seq: Long = 0,
+) {
+    val isMine: Boolean = false
+    val isGroup: Boolean get() = sessionType == 3 || groupID.isNotBlank()
+    val body: MessageBody get() = MessageContent.decode(this)
+    val preview: String get() = MessageContent.preview(this)
+}
+
+data class MessagePage(
+    val messages: List<ChatMessage>,
+    val isEnd: Boolean,
+    val nextCursor: String = "",
+)
+
+object CapabilityNotes {
+    const val GROUP_SEND = "AIM Android AAR 仅提供 im.sendText(recvID,text)，未暴露 SendMessage 回调与 groupID 参数，群聊发送功能被 SDK 接口缺口阻断"
+    const val MEDIA_SEND = "AIM Android AAR 未暴露 SendMessage/SendMessageNotOss 回调入口，图片/视频/语音/文件/位置消息发送被 SDK 接口缺口阻断"
+    const val FORWARD_SEND = "AIM Android AAR 未暴露带回调的 SendMessage，引用/转发/合并转发消息无法发送（仅可渲染收到内容）"
+    const val REACTION_EDIT = "当前 AIM SDK/Server 协议未提供消息 Reaction 与消息编辑 API"
+    const val TYPING = "ChangeInputStates/GetInputStates 为 callback 式 legacy API，AAR 的 im.invoke 未透传回调，输入状态不可用"
+    const val READ_RECEIPT = "协议未提供单条消息已读回执事件，界面只显示发送中/服务端已接收/发送失败，不将送达或已读伪造为已完成"
+    const val MARK_UNREAD = "MarkConversationMessageAsRead/SetConversation 为 callback 式 API，AAR 未透传回调；服务端标记未读/草稿同步受限"
+    const val DELETE_CONVERSATION = "删除会话需要 callback 式 DeleteConversationAndDeleteAllMsg/HideConversation，AAR 未透传回调"
+    const val RESOURCE_PIPELINE = "AAR 未公开 CacheManager/DownloadManager/SDK Storage Path Provider 路径 API；仅使用 SDK 内部 dataDir 存储，资源下载使用系统 DownloadManager/Coil/Media3"
+    const val PASSWORD_AUTH = "AIM Server 未提供账号密码登录接口；当前使用 Token Broker(userID+nickname) 或手动 Token 登录"
+    const val TOKEN_REFRESH = "Server 无用户 Token 刷新接口；Token 过期需通过 Broker 重新登录或手动更新 Token"
+    const val FCM = "存储库未包含 google-services.json，FCM 推送未配置；本地通知只由前台 SDK 事件触发，不代表 FCM 推送"
+    const val VIDEO_RENDER = "AAR 的 AIMMediaEngine 未暴露 LiveKit Room/Track/VideoRenderer，视频通话采集与信令可用但本地/远端画面渲染受阻"
+    const val SEARCH_LOCAL = "消息全文搜索受 SDK 回调限制：SearchLocalMessages 为 callback 式 legacy API，AAR 未透传回调；当前搜索范围仅好友、群组与已加载会话标题/最新预览，不代表消息全文搜索"
+    const val CALL_HISTORY = "通话历史按账号保存在本机 DataStore，用于本地回看；AIM Server 未提供通话历史查询接口"
+}
