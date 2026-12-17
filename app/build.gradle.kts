@@ -17,9 +17,9 @@ android {
         versionName = rootProject.extra["aimVersionName"] as String
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         buildConfigField("String", "AIM_APP_VERSION", "\"${rootProject.extra["aimVersionName"]}\"")
-        buildConfigField("String", "AIM_DEFAULT_API", "\"https://api.im.openaim.cn\"")
-        buildConfigField("String", "AIM_DEFAULT_WS", "\"wss://ws.im.openaim.cn\"")
-        buildConfigField("String", "AIM_DEFAULT_BROKER", "\"https://api.im.openaim.cn\"")
+        buildConfigField("String", "AIM_DEFAULT_API", "\"https://api-im.alsoapp.com\"")
+        buildConfigField("String", "AIM_DEFAULT_WS", "\"wss://api-ws.alsoapp.com\"")
+        buildConfigField("String", "AIM_DEFAULT_BROKER", "\"https://api-im.alsoapp.com\"")
         ndk {
             // AIM AAR ships arm64-v8a / armeabi-v7a / x86_64 only; x86 WebRTC lib from LiveKit is unused.
             abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64")
@@ -28,6 +28,10 @@ android {
     buildTypes {
         debug {
             isMinifyEnabled = false
+            // Local LAN test server only (WLAN 192.168.0.105). Formal domains stay in defaultConfig/release.
+            buildConfigField("String", "AIM_DEFAULT_API", "\"http://192.168.0.105:10002\"")
+            buildConfigField("String", "AIM_DEFAULT_WS", "\"ws://192.168.0.105:10001\"")
+            buildConfigField("String", "AIM_DEFAULT_BROKER", "\"http://192.168.0.105:10002\"")
         }
         release {
             isMinifyEnabled = true
@@ -94,3 +98,4 @@ dependencies {
     androidTestImplementation("androidx.test.espresso:espresso-core:3.6.1")
     debugImplementation("androidx.compose.ui:ui-test-manifest")
 }
+

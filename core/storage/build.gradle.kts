@@ -9,6 +9,7 @@ android {
     namespace = "com.aim.core.storage"
     compileSdk = 36
     defaultConfig { minSdk = 24 }
+    buildFeatures { buildConfig = true }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
@@ -26,3 +27,4 @@ dependencies {
     ksp("com.google.dagger:hilt-compiler:2.56.2")
     testImplementation("junit:junit:4.13.2")
 }
+

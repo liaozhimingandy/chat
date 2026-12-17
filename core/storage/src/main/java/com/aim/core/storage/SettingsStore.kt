@@ -179,9 +179,9 @@ class SettingsStore @Inject constructor(
     private fun callKey(userID: String) = stringPreferencesKey("calls_${hash(userID)}")
 
     companion object {
-        const val DEFAULT_API = "https://api.im.openaim.cn"
-        const val DEFAULT_WS = "wss://ws.im.openaim.cn"
-        const val DEFAULT_BROKER = "https://api.im.openaim.cn"
+        val DEFAULT_API: String = if (BuildConfig.DEBUG) "http://192.168.0.105:10002" else "https://api-im.alsoapp.com"
+        val DEFAULT_WS: String = if (BuildConfig.DEBUG) "ws://192.168.0.105:10001" else "wss://api-ws.alsoapp.com"
+        val DEFAULT_BROKER: String = if (BuildConfig.DEBUG) "http://192.168.0.105:10002" else "https://api-im.alsoapp.com"
         private val KEY_API = stringPreferencesKey("server_api")
         private val KEY_WS = stringPreferencesKey("server_ws")
         private val KEY_BROKER = stringPreferencesKey("server_broker")

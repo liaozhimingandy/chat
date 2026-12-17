@@ -1,17 +1,17 @@
 <?xml version="1.0" encoding="utf-8"?>
 <network-security-config>
-    <!-- Default: platform trust anchors only, cleartext forbidden. -->
+    <!-- Release/production: platform trust anchors only, cleartext forbidden everywhere. -->
     <base-config cleartextTrafficPermitted="false">
         <trust-anchors>
             <certificates src="system" />
         </trust-anchors>
     </base-config>
 
-    <!-- AIM formal endpoints: trust system CAs plus the bundled AIM self-signed root CA.
-         Hostname verification, validity period and chain verification stay enabled. -->
+    <!-- Formal production endpoints (reserved, not deployed in this LAN-test round).
+         Trust system CAs plus the bundled AIM root CA; hostname/validity/chain checks stay enabled. -->
     <domain-config cleartextTrafficPermitted="false">
-        <domain includeSubdomains="false">api.im.openaim.cn</domain>
-        <domain includeSubdomains="false">ws.im.openaim.cn</domain>
+        <domain includeSubdomains="false">api-im.alsoapp.com</domain>
+        <domain includeSubdomains="false">api-ws.alsoapp.com</domain>
         <trust-anchors>
             <certificates src="system" />
             <certificates src="@raw/root" />

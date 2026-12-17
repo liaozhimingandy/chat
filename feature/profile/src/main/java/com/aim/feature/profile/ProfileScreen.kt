@@ -216,13 +216,13 @@ fun ProfileScreen(
             onDismissRequest = { showServer = false }, title = { Text("服务地址") },
             text = {
                 Column {
-                    AimTextField(api, { api = it }, label = "HTTP API", placeholder = "https://api.im.openaim.cn")
+                    AimTextField(api, { api = it }, label = "HTTP API", placeholder = "https://api-im.alsoapp.com")
                     Spacer(Modifier.height(6.dp))
-                    AimTextField(ws, { ws = it }, label = "WebSocket Gateway", placeholder = "wss://ws.im.openaim.cn")
+                    AimTextField(ws, { ws = it }, label = "WebSocket Gateway", placeholder = "wss://api-ws.alsoapp.com")
                     Spacer(Modifier.height(6.dp))
-                    AimTextField(broker, { broker = it }, label = "Token Broker", placeholder = "https://api.im.openaim.cn")
+                    AimTextField(broker, { broker = it }, label = "Token Broker", placeholder = "https://api-im.alsoapp.com")
                     Spacer(Modifier.height(6.dp))
-                    Text("正式环境使用 https://api.im.openaim.cn 与 wss://ws.im.openaim.cn；修改后需重启应用或重新登录生效。", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text("正式环境使用 https://api-im.alsoapp.com 与 wss://api-ws.alsoapp.com；修改后需重启应用或重新登录生效。", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             },
             confirmButton = { TextButton(onClick = { viewModel.updateServerConfig(api, ws, broker); showServer = false }) { Text("保存") } },

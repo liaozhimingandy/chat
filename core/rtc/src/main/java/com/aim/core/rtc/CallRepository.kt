@@ -130,17 +130,13 @@ class CallRepository @Inject constructor(
             while (isActive) {
                 val active = _state.value.active
                 if (active != null) {
-                    val room = sdk.liveKitRoomOrNull()
-                    val local = if (room != null && active.video) {
-                        room.localParticipant.getTrackPublication(Track.Source.CAMERA)?.track as? VideoTrack
-                    } else null
-                    val remotes = if (room != null) {
-                        room.remoteParticipants.values.mapNotNull { p ->
-                            val track = p.getTrackPublication(Track.Source.CAMERA)?.track as? VideoTrack
-                            track?.let { LiveVideoTrack(p.identity?.toString().orEmpty(), it, false) }
-                        }
-                    } else emptyList()
-                    val connected = active.mediaConnected || room?.state == Room.State.CONNECTED
+                    val engine = sdk.mediaEngineOrNull()
+                    val room = engine?.currentRoom()
+                    val local = if (engine != null && active.video) engine.localVideoTrack() as? VideoTrack else null
+                    val remotes = engine?.remoteVideoTracks()?.map { (identity, track) ->
+                        LiveVideoTrack(identity, track, false)
+                    } ?: emptyList()
+                    val connected = active.mediaConnected || engine?.isRoomConnected() == true
                     val next = active.copy(
                         mediaRoom = room,
                         localVideoTrack = local,

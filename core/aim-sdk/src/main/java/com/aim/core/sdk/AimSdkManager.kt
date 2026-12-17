@@ -78,20 +78,19 @@ class AimSdkManager @Inject constructor(
     fun currentClientOrNull(): AIMClient? = client
 
     /**
-     * LiveKit Room instance created by the AAR's AIMMediaEngine (private field `room`).
-     * The AAR does not expose a public Room/Track/VideoRenderer API, so the native RTC
-     * adapter reads the same Room instance via reflection to attach official LiveKit
-     * renderers and observe tracks without opening a duplicate connection/identity.
+     * Public RTC surface: the LiveKit Room instance owned by the SDK's AIMMediaEngine.
+     * No reflection is used; hosts attach native LiveKit renderers through AIMMediaEngine's public getters.
      */
-    fun liveKitRoomOrNull(): io.livekit.android.room.Room? {
-        val engine = mediaEngine ?: return null
-        return runCatching {
-            val field = engine.javaClass.getDeclaredField("room")
-            field.isAccessible = true
-            field.get(engine) as? io.livekit.android.room.Room
-        }.getOrNull()
-    }
+    fun liveKitRoomOrNull(): io.livekit.android.room.Room? = mediaEngine?.currentRoom()
 
+    /** Public access to the media engine for RTC track / participant / subscription inspection. */
+    fun mediaEngineOrNull(): AIMMediaEngine? = mediaEngine
+
+    private fun readBundledCaPem(): String? = runCatching {
+        val app = context.applicationContext
+        val resId = app.resources.getIdentifier("root", "raw", app.packageName)
+        if (resId == 0) null else app.resources.openRawResource(resId).bufferedReader().use { it.readText() }
+    }.getOrNull()
     suspend fun ensureClient(): AIMClient = clientMutex.withLock {
         client?.let { return@withLock it }
         synchronized(stateLock) { _connectionState.value = SdkConnectionState.INITIALIZING }
@@ -108,6 +107,8 @@ class AimSdkManager @Inject constructor(
                 logLevel = 3,
                 logToStdout = false,
                 engine = "remote",
+                // Formal HTTPS/WSS: pass bundled root CA to Go Core via tlsCaPem. Local HTTP/WS test does not load it.
+                tlsCaPem = if (cfg.apiUrl.startsWith("https://", true) || cfg.wsUrl.startsWith("wss://", true)) readBundledCaPem() else null,
             )
             val created = AIMClient.create(config)
             val engine = AIMMediaEngine(context.applicationContext)
@@ -148,6 +149,8 @@ class AimSdkManager @Inject constructor(
             runCatching { withTimeout(8_000) { c.logout() } }
             runCatching { withTimeout(8_000) { c.close() } }
         }
+        try { mediaEngine?.release() } catch (_: Throwable) { }
+        try { mediaEngine?.release() } catch (_: Throwable) { }
         eventJob?.cancel()
         eventJob = null
         synchronized(stateLock) {

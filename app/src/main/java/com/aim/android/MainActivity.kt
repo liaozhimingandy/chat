@@ -64,7 +64,7 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         val openCallFromNotification = intent?.getBooleanExtra("openCall", false) == true
         setContent {
-            AimApp(openCallFromNotification = openCallFromNotification)
+            AimEntry(openCallFromNotification = openCallFromNotification)
         }
     }
 }

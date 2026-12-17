@@ -29,20 +29,32 @@ import java.util.concurrent.atomic.AtomicLong
 import javax.inject.Inject
 import javax.inject.Singleton
 
-const val AIM_API_BASE = "https://api.im.openaim.cn"
+val AIM_API_BASE: String = if (BuildConfig.DEBUG) "http://192.168.0.105:10002" else "https://api-im.alsoapp.com"
 
 @Singleton
 class AimHttpApi @Inject constructor(
     @ApplicationContext private val context: Context,
 ) {
     private val jsonType = "application/json; charset=utf-8".toMediaType()
-    private val tls = AimTls.material(context)
-    private val client = OkHttpClient.Builder()
-        .sslSocketFactory(tls.socketFactory, tls.trustManager)
+    /** Plain HTTP or system-CA HTTPS client; does not load res/raw/root.crt. */
+    private val plainClient = OkHttpClient.Builder()
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(30, TimeUnit.SECONDS)
         .writeTimeout(60, TimeUnit.SECONDS)
         .build()
+
+    /** HTTPS client pinned to system CAs + bundled AIM root CA. Lazily created only for https:// URLs. */
+    private val tlsClient: OkHttpClient by lazy {
+        val material = AimTls.material(context)
+        OkHttpClient.Builder()
+            .sslSocketFactory(material.socketFactory, material.trustManager)
+            .connectTimeout(15, TimeUnit.SECONDS)
+            .readTimeout(30, TimeUnit.SECONDS)
+            .writeTimeout(60, TimeUnit.SECONDS)
+            .build()
+    }
+
+    private fun clientFor(url: String): OkHttpClient = if (url.startsWith("https://", ignoreCase = true)) tlsClient else plainClient
     private val seq = AtomicLong(0)
 
     @Volatile var baseUrl: String = AIM_API_BASE
@@ -65,7 +77,7 @@ class AimHttpApi @Inject constructor(
             .post(body.toString().toRequestBody(jsonType))
             .build()
         try {
-            client.newCall(req).execute().use { resp ->
+            clientFor(req.url.toString()).newCall(req).execute().use { resp ->
                 val text = resp.body?.string().orEmpty()
                 if (resp.code == 401 || resp.code == 403) {
                     throw AimError(AimError.AUTH, "认证失败（HTTP ${resp.code}），请检查 Token 与用户身份", "auth", false)
@@ -114,7 +126,7 @@ class AimHttpApi @Inject constructor(
     private fun brokerPost(url: String, body: JSONObject): JSONObject {
         val req = Request.Builder().url(url).post(body.toString().toRequestBody(jsonType)).build()
         try {
-            client.newCall(req).execute().use { resp ->
+            clientFor(req.url.toString()).newCall(req).execute().use { resp ->
                 val text = resp.body?.string().orEmpty()
                 if (!resp.isSuccessful) throw AimError(AimError.NETWORK, "Token Broker 返回 HTTP ${resp.code}：${text.take(120)}", "broker", true)
                 val env = runCatching { JSONObject(text) }.getOrElse { throw AimError(0, "Token Broker 返回非 JSON", "decode") }
@@ -373,7 +385,7 @@ class AimHttpApi @Inject constructor(
         builder.addFormDataPart(fileField, displayName, requestBody)
         val req = Request.Builder().url(uploadUrl).post(builder.build()).build()
         try {
-            client.newCall(req).execute().use { resp ->
+            clientFor(req.url.toString()).newCall(req).execute().use { resp ->
                 if (!resp.isSuccessful) {
                     val errText = resp.body?.string().orEmpty().take(160)
                     throw AimError(resp.code, "文件上传失败（HTTP ${resp.code}）：$errText", "upload", resp.code >= 500)

@@ -29,6 +29,8 @@ class AppViewModel @Inject constructor(
     val themeMode: StateFlow<String> = settings.themeMode.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), "system")
     val totalUnread: StateFlow<Int> = conversations.state.map { it.totalUnread }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 0)
 
+    /** Leave Server Test Mode: tear down real session before returning to Debug entry. */
+    fun logoutCurrentSession() { viewModelScope.launch { runCatching { auth.logout() } } }
     fun startSingle(peerID: String, video: Boolean) { viewModelScope.launch { callRepo.startSingle(peerID, video) } }
     fun startGroup(groupID: String, video: Boolean) { viewModelScope.launch { callRepo.startGroup(groupID, emptyList(), video) } }
     fun acceptIncoming(incoming: IncomingCallUi) {
