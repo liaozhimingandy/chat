@@ -104,8 +104,12 @@ class ConversationRepository @Inject constructor(
                 val user = users[peerID]
                 val friend = friends[peerID]
                 val group = groups[peerID]
+                val memberCount = if (isGroup) group?.memberCount ?: 0 else 0
                 val title: String = when {
-                    isGroup -> group?.groupName?.ifBlank { c.showName } ?: c.showName.ifBlank { peerID }
+                    // 群名允许为空：未命名群按「群聊（人数）」运行时展示，人数不写进群名
+                    isGroup -> group?.groupName?.trim().orEmpty().ifBlank {
+                        if (memberCount > 0) "群聊（$memberCount）" else "群聊"
+                    }
                     else -> friend?.remark?.ifBlank { user?.nickname ?: friend?.nickname ?: c.showName.ifBlank { peerID } }
                 }.orEmpty()
                 val faceURL = when {
@@ -126,6 +130,7 @@ class ConversationRepository @Inject constructor(
                     preview = latest?.let { MessageContent.preview(it) } ?: if (isGroup) "[群聊]" else "[会话]",
                     previewTime = latest?.sendTime ?: c.latestMsgSendTime,
                     failed = latest?.status == MessageStatus.FAILED,
+                    memberCount = memberCount,
                 )
             }.sortedWith(compareByDescending<ConversationItem> { it.isPinned }.thenByDescending { it.previewTime })
 

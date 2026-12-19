@@ -71,6 +71,8 @@ data class ConversationItem(
     val previewTime: Long = 0,
     val failed: Boolean = false,
     val memberNames: List<String> = emptyList(),
+    // 群成员数：来自群信息的运行时计算值，不写进群名、不持久化
+    val memberCount: Int = 0,
 )
 
 data class Friend(
