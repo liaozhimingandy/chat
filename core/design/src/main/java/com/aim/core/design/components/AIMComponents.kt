@@ -457,6 +457,30 @@ fun AimInfoBanner(
     }
 }
 
+/**
+ * 微信风格的网络状态横幅：通栏浅色细条，位于标题下方、列表上方。
+ * 高度随内容自适应，不遮挡列表；网络恢复后由调用方收起。
+ */
+@Composable
+fun AimNetworkBanner(text: String, modifier: Modifier = Modifier) {
+    Surface(modifier = modifier.fillMaxWidth(), color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f)) {
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 7.dp),
+            horizontalArrangement = Arrangement.Center,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(
+                Icons.Rounded.ErrorOutline,
+                contentDescription = null,
+                modifier = Modifier.size(14.dp),
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Spacer(Modifier.width(6.dp))
+            Text(text, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+    }
+}
+
 @Composable
 fun AimSectionCard(
     modifier: Modifier = Modifier,

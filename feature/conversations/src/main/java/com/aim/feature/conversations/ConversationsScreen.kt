@@ -52,6 +52,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import com.aim.core.common.AimFormat
+import com.aim.core.common.NetworkStatus
 import com.aim.core.design.components.AimAvatar
 import com.aim.core.design.components.AimBadge
 import com.aim.core.design.components.AimCenteredTopBar
@@ -78,6 +79,7 @@ fun ConversationsScreen(
     viewModel: ConversationsViewModel = hiltViewModel(),
 ) {
     val state by viewModel.state.collectAsState()
+    val networkOnline by NetworkStatus.online.collectAsState()
     var showPlusMenu by remember { mutableStateOf(false) }
     var showNewChat by remember { mutableStateOf(false) }
     var showCreateGroup by remember { mutableStateOf(false) }
@@ -91,7 +93,8 @@ fun ConversationsScreen(
         Column(Modifier.fillMaxSize().statusBarsPadding()) {
             AimCenteredTopBar(
                 title = "消息",
-                subtitle = if (state.connection == SdkConnectionState.CONNECTED) null else state.connection.label,
+                // 断网时由下方横幅统一提示，标题副文案不再重复
+                subtitle = if (!networkOnline || state.connection == SdkConnectionState.CONNECTED) null else state.connection.label,
                 actions = {
                     IconButton(onClick = onOpenSearch) { Icon(Icons.Rounded.Search, contentDescription = "搜索") }
                     Box {
@@ -128,6 +131,10 @@ fun ConversationsScreen(
                     }
                 },
             )
+
+            if (!networkOnline) {
+                com.aim.core.design.components.AimNetworkBanner("当前网络不可用，请检查你的网络设置")
+            }
 
             if (state.error != null) {
                 AimInfoBanner(state.error ?: "", tone = com.aim.core.design.components.AimBannerTone.ERROR, modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp), actionLabel = "重试", onAction = viewModel::refresh)

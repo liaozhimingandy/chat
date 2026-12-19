@@ -5,6 +5,7 @@ import java.io.File
 import com.aim.core.common.AimAppState
 import com.aim.core.common.AimSoundPlayer
 import com.aim.core.common.AimVoicePlayer
+import com.aim.core.common.NetworkStatus
 import com.aim.core.notification.NotificationCoordinator
 import com.aim.core.rtc.CallRepository
 import dagger.hilt.android.HiltAndroidApp
@@ -20,6 +21,8 @@ class AimApplication : Application() {
         AimSoundPlayer.init(this)
         AimVoicePlayer.init(this)
         AimAppState.attach(this)
+        // 网络可用性监听：消息页据此展示「当前网络不可用」横幅
+        NetworkStatus.bind(this)
         // A fresh process cannot have an in-flight message upload; any staging files under these
         // folders are leftovers from a killed process. Persisted outbox metadata lives separately.
         Thread {
