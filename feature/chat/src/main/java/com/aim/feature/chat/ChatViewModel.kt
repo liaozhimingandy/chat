@@ -111,7 +111,22 @@ class ChatViewModel @Inject constructor(
     private var recordingStartedAt: Long = 0L
     private var recordingTimer: Job? = null
 
+    // 群名与人数：改备注后要用它们重新拼标题「备注（人数）」
+    private var groupNameCache: String = ""
+    private var groupCountCache: Int = 0
+
     init {
+        // 群备注是本地「仅自己可见」的资料，改完立刻刷新聊天页标题
+        viewModelScope.launch {
+            com.aim.core.common.GroupRemarkStore.version.collect { version ->
+                if (version <= 0) return@collect
+                val st = _state.value
+                if (!st.isGroup || st.peerID.isBlank()) return@collect
+                _state.update {
+                    it.copy(title = com.aim.core.common.groupTitle(st.peerID, groupNameCache, groupCountCache))
+                }
+            }
+        }
         viewModelScope.launch {
             val base = runCatching { settings.serverConfigOnce().apiUrl }.getOrNull().orEmpty()
             if (base.isNotBlank()) _state.update { it.copy(mediaBaseUrl = base) }
@@ -219,9 +234,10 @@ class ChatViewModel @Inject constructor(
             if (isGroup) {
                 val g = runCatching { client.im.groupsInfo(listOf(peer)).firstOrNull() }.getOrNull()
                 memberCount = g?.memberCount ?: 0
-                // 群标题统一为「群名（人数）」：群名空则「群聊」，人数为运行时取值，绝不展示群 ID
-                val base = g?.groupName?.trim().orEmpty().ifBlank { "群聊" }
-                title = if (memberCount > 0) "$base（$memberCount）" else base
+                groupNameCache = g?.groupName.orEmpty()
+                groupCountCache = memberCount
+                // 群标题统一为「备注/群名（人数）」：备注仅自己可见，群名空则「群聊」，人数运行时取值，绝不展示群 ID
+                title = com.aim.core.common.groupTitle(peer, g?.groupName.orEmpty(), memberCount)
                 if (g == null) warning = "群聊不存在或你已不在群中"
             } else {
                 val u = runCatching { client.user.usersInfo(listOf(peer)).firstOrNull() }.getOrNull()

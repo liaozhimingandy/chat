@@ -67,6 +67,7 @@ import com.aim.core.design.components.AimCenteredTopBar
 import com.aim.core.design.components.AimEmptyState
 import com.aim.core.design.components.AimErrorState
 import com.aim.core.design.components.AimGroupAvatar
+import com.aim.core.design.components.AimGroupAvatarGrid
 import com.aim.core.design.components.AimInfoBanner
 import com.aim.core.design.components.AimLoading
 import com.aim.core.design.components.AimSearchField
@@ -329,12 +330,12 @@ fun ContactsScreen(
                     else LazyColumn(Modifier.fillMaxSize(), contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = 80.dp)) {
                         itemsIndexed(s.groups.groups, key = { _, g -> g.groupID }) { _, g ->
                             Row(Modifier.fillMaxWidth().clickable { onOpenGroup(g.groupID) }.padding(horizontal = 16.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-                                AimGroupAvatar(listOf(g.groupName.ifBlank { "群" }), size = 48.dp)
+                                AimGroupAvatarGrid(members = s.groupAvatars[g.groupID].orEmpty(), size = 48.dp)
                                 Spacer(Modifier.width(12.dp))
                                 Column(Modifier.weight(1f)) {
-                                    // 群名后带实际群成员数，例如「产品讨论组（8）」
+                                    // 备注 > 群名 > 「群聊」，后面带实际群成员数，例如「产品讨论组（8）」
                                     Text(
-                                        "${g.groupName.ifBlank { "群聊" }}（${g.memberCount}）",
+                                        com.aim.core.common.groupTitle(g.groupID, g.groupName, g.memberCount),
                                         style = MaterialTheme.typography.titleMedium,
                                         fontWeight = FontWeight.SemiBold,
                                         maxLines = 1,

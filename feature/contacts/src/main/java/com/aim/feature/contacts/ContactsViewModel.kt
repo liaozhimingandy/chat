@@ -9,6 +9,7 @@ import com.aim.core.model.GroupInfo
 import com.aim.core.sdk.AuthRepository
 import com.aim.core.sdk.ContactRepository
 import com.aim.core.sdk.ContactsState
+import com.aim.core.sdk.GroupAvatarRepository
 import com.aim.core.sdk.GroupRepository
 import com.aim.core.sdk.GroupsState
 import com.aim.core.sdk.SessionState
@@ -17,6 +18,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import javax.inject.Inject
@@ -32,12 +35,15 @@ data class ContactsUiState(
     val message: String? = null,
     val error: String? = null,
     val busy: Boolean = false,
+    /** groupID -> 成员前 4 人的 (昵称, 头像)，用于拼群头像 */
+    val groupAvatars: Map<String, List<Pair<String, String>>> = emptyMap(),
 )
 
 @HiltViewModel
 class ContactsViewModel @Inject constructor(
     private val contactsRepo: ContactRepository,
     private val groupRepo: GroupRepository,
+    private val groupAvatarRepo: GroupAvatarRepository,
     private val auth: AuthRepository,
 ) : ViewModel() {
     private val tab = MutableStateFlow(ContactsTab.FRIENDS)
@@ -69,9 +75,20 @@ class ContactsViewModel @Inject constructor(
             ContactsUiState(c.copy(friends = filteredFriends, requests = filteredRequests), g.copy(groups = filteredGroups), null, t, q, msg, err, b)
         }.combine(auth.state) { ui, session ->
             ui.copy(self = (session as? SessionState.SignedIn)?.user)
+        }.combine(groupAvatarRepo.avatars) { ui, avatars ->
+            ui.copy(groupAvatars = avatars)
         }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), ContactsUiState())
 
-    init { refresh() }
+    init {
+        refresh()
+        // 通讯录里的群补齐头像（前 4 名成员）
+        viewModelScope.launch {
+            groupRepo.state
+                .map { st -> st.groups.map { it.groupID }.distinct().sorted() }
+                .distinctUntilChanged()
+                .collect { ids -> groupAvatarRepo.ensure(ids) }
+        }
+    }
 
     fun refresh() {
         viewModelScope.launch {

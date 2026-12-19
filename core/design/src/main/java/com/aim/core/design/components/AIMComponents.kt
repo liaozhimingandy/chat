@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -138,6 +139,86 @@ fun AimGroupAvatar(names: List<String>, size: Dp = 48.dp, modifier: Modifier = M
         ) {
             Box(contentAlignment = Alignment.Center) {
                 Icon(Icons.Rounded.Groups, contentDescription = "群聊", tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(size * 0.52f))
+            }
+        }
+    }
+}
+
+/**
+ * 微信式群头像：用群成员前 4 人的头像拼图。
+ * 1 人单图、2 人左右、3 人左一右二、4 人 2×2；成员为空时退回「群聊」图标。
+ */
+@Composable
+fun AimGroupAvatarGrid(
+    members: List<Pair<String, String>>,
+    size: Dp = 48.dp,
+    modifier: Modifier = Modifier,
+) {
+    val people = members.take(4)
+    if (people.isEmpty()) {
+        AimGroupAvatar(listOf("群聊"), size = size, modifier = modifier)
+        return
+    }
+    val gap = 1.5.dp
+    val divider = MaterialTheme.colorScheme.surface
+    val font = size.value * 0.22f
+    Box(modifier = modifier.size(size).clip(RoundedCornerShape(size * 0.16f))) {
+        when (people.size) {
+            1 -> GroupAvatarCell(people[0].first, people[0].second, Modifier.fillMaxSize(), font)
+            2 -> Row(Modifier.fillMaxSize()) {
+                GroupAvatarCell(people[0].first, people[0].second, Modifier.weight(1f).fillMaxHeight(), font)
+                Spacer(Modifier.width(gap).fillMaxHeight().background(divider))
+                GroupAvatarCell(people[1].first, people[1].second, Modifier.weight(1f).fillMaxHeight(), font)
+            }
+            3 -> Row(Modifier.fillMaxSize()) {
+                GroupAvatarCell(people[0].first, people[0].second, Modifier.weight(1f).fillMaxHeight(), font)
+                Spacer(Modifier.width(gap).fillMaxHeight().background(divider))
+                Column(Modifier.weight(1f).fillMaxHeight()) {
+                    GroupAvatarCell(people[1].first, people[1].second, Modifier.weight(1f).fillMaxWidth(), font)
+                    Spacer(Modifier.height(gap).fillMaxWidth().background(divider))
+                    GroupAvatarCell(people[2].first, people[2].second, Modifier.weight(1f).fillMaxWidth(), font)
+                }
+            }
+            else -> Column(Modifier.fillMaxSize()) {
+                Row(Modifier.weight(1f).fillMaxWidth()) {
+                    GroupAvatarCell(people[0].first, people[0].second, Modifier.weight(1f).fillMaxHeight(), font)
+                    Spacer(Modifier.width(gap).fillMaxHeight().background(divider))
+                    GroupAvatarCell(people[1].first, people[1].second, Modifier.weight(1f).fillMaxHeight(), font)
+                }
+                Spacer(Modifier.height(gap).fillMaxWidth().background(divider))
+                Row(Modifier.weight(1f).fillMaxWidth()) {
+                    GroupAvatarCell(people[2].first, people[2].second, Modifier.weight(1f).fillMaxHeight(), font)
+                    Spacer(Modifier.width(gap).fillMaxHeight().background(divider))
+                    GroupAvatarCell(people[3].first, people[3].second, Modifier.weight(1f).fillMaxHeight(), font)
+                }
+            }
+        }
+    }
+}
+
+/** 群头像里的单个小头像：铺满所在格子，裁成直角。 */
+@Composable
+private fun GroupAvatarCell(name: String, url: String?, modifier: Modifier, fontSize: Float) {
+    val rawUrl = url?.trim().orEmpty()
+    val imageModel = if (rawUrl.isBlank()) "" else {
+        com.aim.core.common.MediaUrl.resolve(rawUrl, com.aim.core.common.AimRuntimeConfig.mediaBaseUrl)
+    }
+    val display = name.trim().ifBlank { "群" }
+    Surface(modifier = modifier, color = avatarColor(display)) {
+        Box(contentAlignment = Alignment.Center) {
+            Text(
+                text = initials(display),
+                color = Color.White,
+                fontWeight = FontWeight.SemiBold,
+                fontSize = fontSize.sp,
+            )
+            if (imageModel.isNotBlank()) {
+                AsyncImage(
+                    model = imageModel,
+                    contentDescription = display,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize(),
+                )
             }
         }
     }

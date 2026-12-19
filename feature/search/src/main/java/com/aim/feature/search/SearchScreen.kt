@@ -91,7 +91,13 @@ fun SearchScreen(
                             AimGroupAvatar(listOf(g.groupName.ifBlank { "群" }), size = 44.dp)
                             Spacer(Modifier.width(10.dp))
                             Column(Modifier.weight(1f)) {
-                                Text(g.groupName.trim().ifBlank { "群聊" }, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                                Text(
+                                    // 有群备注先显示备注（仅自己可见），否则群名，最后「群聊」
+                                    com.aim.core.common.GroupRemarkStore.get(g.groupID)
+                                        .ifBlank { g.groupName.trim().ifBlank { "群聊" } },
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
                                 Text("${g.memberCount} 名成员", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             }
                         }

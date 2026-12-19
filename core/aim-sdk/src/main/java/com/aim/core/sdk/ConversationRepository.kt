@@ -105,11 +105,10 @@ class ConversationRepository @Inject constructor(
                 val friend = friends[peerID]
                 val group = groups[peerID]
                 val title: String = when {
-                    // 群统一按「群名（人数）」展示：群名空则用「群聊」，人数取群信息实时值，不写进群名、不当群 ID 展示
-                    isGroup -> group?.let { g ->
-                        val base = g.groupName.trim().ifBlank { "群聊" }
-                        if (g.memberCount > 0) "$base（${g.memberCount}）" else base
-                    } ?: "群聊"
+                    // 群统一按「备注/群名（人数）」展示：有备注先显示备注（仅自己可见），
+                    // 无备注用群名、群名空则「群聊」，人数取群信息实时值，不写进群名、不当群 ID 展示
+                    isGroup -> group?.let { g -> com.aim.core.common.groupTitle(g.groupID, g.groupName, g.memberCount) }
+                        ?: com.aim.core.common.groupTitle(peerID, "", 0)
                     else -> friend?.remark?.ifBlank { user?.nickname ?: friend?.nickname ?: c.showName.ifBlank { peerID } }
                 }.orEmpty()
                 val faceURL = when {

@@ -60,6 +60,7 @@ import com.aim.core.design.components.AimConfirmDialog
 import com.aim.core.design.components.AimEmptyState
 import com.aim.core.design.components.AimErrorState
 import com.aim.core.design.components.AimGroupAvatar
+import com.aim.core.design.components.AimGroupAvatarGrid
 import com.aim.core.design.components.AimInfoBanner
 import com.aim.core.design.components.AimLoading
 import com.aim.core.design.components.AimTextField
@@ -165,6 +166,7 @@ fun ConversationsScreen(
                         Box {
                             ConversationRow(
                                 item = item,
+                                groupAvatars = state.groupAvatars[item.peerID].orEmpty(),
                                 onClick = { onOpenChat(item.conversationID) },
                                 onLongClick = { menuConvID = item.conversationID },
                             )
@@ -327,7 +329,12 @@ private fun FriendPickerList(
 
 @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
-private fun ConversationRow(item: ConversationItem, onClick: () -> Unit, onLongClick: () -> Unit) {
+private fun ConversationRow(
+    item: ConversationItem,
+    groupAvatars: List<Pair<String, String>>,
+    onClick: () -> Unit,
+    onLongClick: () -> Unit,
+) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -338,7 +345,8 @@ private fun ConversationRow(item: ConversationItem, onClick: () -> Unit, onLongC
         // 群名可以留空（未设置），列表里运行时回退成「群聊」，不把人数写进名称
         val displayTitle = item.title.ifBlank { if (item.isGroup) "群聊" else "用户" }
         if (item.isGroup) {
-            AimGroupAvatar(names = item.memberNames.ifEmpty { listOf(displayTitle) }, size = 50.dp)
+            // 群头像用成员前 4 人的头像拼图（微信式）；成员还没拉到就先显示「群聊」图标
+            AimGroupAvatarGrid(members = groupAvatars, size = 50.dp)
         } else {
             AimAvatar(name = displayTitle, url = item.faceURL, size = 50.dp)
         }

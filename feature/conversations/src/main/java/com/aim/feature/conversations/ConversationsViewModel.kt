@@ -8,6 +8,7 @@ import com.aim.core.model.Friend
 import com.aim.core.sdk.AimSdkManager
 import com.aim.core.sdk.ContactRepository
 import com.aim.core.sdk.ConversationRepository
+import com.aim.core.sdk.GroupAvatarRepository
 import com.aim.core.sdk.GroupRepository
 import com.aim.core.sdk.SdkConnectionState
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -15,6 +16,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import javax.inject.Inject
@@ -29,6 +32,8 @@ data class ConversationsUiState(
     val connection: SdkConnectionState = SdkConnectionState.CLOSED,
     val searchQuery: String = "",
     val message: String? = null,
+    /** groupID -> 成员前 4 人的 (昵称, 头像)，用于拼群头像 */
+    val groupAvatars: Map<String, List<Pair<String, String>>> = emptyMap(),
 )
 
 @HiltViewModel
@@ -36,6 +41,7 @@ class ConversationsViewModel @Inject constructor(
     private val repo: ConversationRepository,
     private val groupRepo: GroupRepository,
     private val contactsRepo: ContactRepository,
+    private val groupAvatarRepo: GroupAvatarRepository,
     private val sdk: AimSdkManager,
 ) : ViewModel() {
     private val query = MutableStateFlow("")
@@ -48,11 +54,19 @@ class ConversationsViewModel @Inject constructor(
             it.title.contains(q, ignoreCase = true) || it.preview.contains(q, ignoreCase = true)
         }
         ConversationsUiState(s.loading, s.refreshing, s.error, filtered, contacts.friends, s.totalUnread, conn, q, msg)
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), ConversationsUiState())
+    }.combine(groupAvatarRepo.avatars) { st, avatars -> st.copy(groupAvatars = avatars) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), ConversationsUiState())
 
     init {
         viewModelScope.launch { repo.refresh() }
         viewModelScope.launch { contactsRepo.refresh() }
+        // 会话里的群补齐头像（前 4 名成员），成员变动事件会让缓存失效后重新拉
+        viewModelScope.launch {
+            repo.state
+                .map { st -> st.items.filter { it.isGroup }.map { it.peerID }.distinct().sorted() }
+                .distinctUntilChanged()
+                .collect { ids -> groupAvatarRepo.ensure(ids) }
+        }
     }
 
     fun setQuery(q: String) { query.value = q }

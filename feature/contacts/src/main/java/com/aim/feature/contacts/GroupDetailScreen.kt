@@ -16,6 +16,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Badge
 import androidx.compose.material.icons.rounded.Call
 import androidx.compose.material.icons.rounded.ChatBubble
 import androidx.compose.material.icons.rounded.Delete
@@ -23,6 +24,7 @@ import androidx.compose.material.icons.rounded.DeleteSweep
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.ExitToApp
 import androidx.compose.material.icons.rounded.GroupAdd
+import androidx.compose.material.icons.rounded.Label
 import androidx.compose.material.icons.rounded.NotificationsOff
 import androidx.compose.material.icons.rounded.PushPin
 import androidx.compose.material.icons.rounded.QrCode2
@@ -54,6 +56,7 @@ import com.aim.core.design.components.AimConfirmDialog
 import com.aim.core.design.components.AimEmptyState
 import com.aim.core.design.components.AimErrorState
 import com.aim.core.design.components.AimGroupAvatar
+import com.aim.core.design.components.AimGroupAvatarGrid
 import com.aim.core.design.components.AimInfoBanner
 import com.aim.core.design.components.AimLoading
 import com.aim.core.design.components.AimSecondaryButton
@@ -91,11 +94,20 @@ fun GroupDetailScreen(
     var inviteSelected by remember { mutableStateOf(setOf<String>()) }
     var inviteReason by remember { mutableStateOf("") }
 
+    // 群名称 / 群备注 / 我在本群的昵称
+    var showRename by remember { mutableStateOf(false) }
+    var showRemark by remember { mutableStateOf(false) }
+    var showNickname by remember { mutableStateOf(false) }
+    var renameText by remember { mutableStateOf("") }
+    var remarkText by remember { mutableStateOf("") }
+    var nicknameText by remember { mutableStateOf("") }
+
     LaunchedEffect(s.finished) { if (s.finished) onBack() }
 
     Column(Modifier.fillMaxSize()) {
         AimTopBar(
-            title = s.detail.group?.groupName?.ifBlank { "群资料" } ?: "群资料",
+            // 有备注显示备注（仅自己可见），否则群名，最后兜底「群资料」
+            title = s.remark.ifBlank { s.detail.group?.groupName?.ifBlank { "群资料" } ?: "群资料" },
             subtitle = s.detail.group?.let { if (it.memberCount > 0) "${it.memberCount} 名成员" else null },
             onBack = onBack,
             actions = { androidx.compose.material3.IconButton(onClick = viewModel::refresh) { Icon(Icons.Rounded.Refresh, contentDescription = "刷新") } },
@@ -112,7 +124,11 @@ fun GroupDetailScreen(
 
                     AimSectionCard {
                         Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
-                            AimGroupAvatar(listOf(group.groupName.ifBlank { "群" }), size = 82.dp)
+                            // 群头像用成员前 4 人的头像拼图（微信式）
+                            AimGroupAvatarGrid(
+                                members = s.detail.members.take(4).map { it.displayName to it.faceURL },
+                                size = 82.dp,
+                            )
                             Spacer(Modifier.height(10.dp))
                             // 未设置群名时统一显示「未设置」，与微信一致
                             Text(
@@ -121,6 +137,13 @@ fun GroupDetailScreen(
                                 color = if (group.groupName.isBlank()) MaterialTheme.colorScheme.onSurfaceVariant
                                 else MaterialTheme.colorScheme.onSurface,
                             )
+                            if (s.remark.isNotBlank()) {
+                                Text(
+                                    "备注：${s.remark}（仅自己可见）",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
                             Text("${group.memberCount} 名成员", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             if (group.introduction.isNotBlank()) {
                                 Spacer(Modifier.height(6.dp))
@@ -133,6 +156,54 @@ fun GroupDetailScreen(
                                 AimSecondaryButton("视频", { onStartGroupCall(group.groupID, true) }, modifier = Modifier.weight(1f), icon = Icons.Rounded.Videocam)
                             }
                         }
+                    }
+
+                    AimSectionCard(title = "群聊资料") {
+                        AimSettingsRow(
+                            icon = Icons.Rounded.Edit,
+                            title = "群聊名称",
+                            subtitle = "群内所有成员都可以修改",
+                            trailing = {
+                                Text(
+                                    group.groupName.ifBlank { "未设置" },
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            },
+                            onClick = { renameText = group.groupName; showRename = true },
+                        )
+                        AimSettingsRow(
+                            icon = Icons.Rounded.Label,
+                            title = "备注",
+                            subtitle = "仅自己可见，标题显示为「备注（人数）」",
+                            trailing = {
+                                Text(
+                                    s.remark.ifBlank { "未设置" },
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            },
+                            onClick = { remarkText = s.remark; showRemark = true },
+                        )
+                        AimSettingsRow(
+                            icon = Icons.Rounded.Badge,
+                            title = "我在本群的昵称",
+                            subtitle = "群内成员都能看到，不影响我的全局昵称",
+                            trailing = {
+                                Text(
+                                    s.myNickname.ifBlank { "未设置" },
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            },
+                            onClick = { nicknameText = s.myNickname; showNickname = true },
+                        )
                     }
 
                     AimSectionCard(title = "聊天设置") {
@@ -350,6 +421,74 @@ fun GroupDetailScreen(
     }
     if (showDismissConfirm) {
         AimConfirmDialog("解散群聊", "确定解散该群聊？所有成员将被移出且无法恢复。", "解散", danger = true, onConfirm = { showDismissConfirm = false; viewModel.dismiss() }, onDismiss = { showDismissConfirm = false })
+    }
+    if (showRename) {
+        AlertDialog(
+            onDismissRequest = { showRename = false },
+            title = { Text("修改群聊名称") },
+            text = {
+                Column {
+                    AimTextField(renameText, { renameText = it }, label = "群名称")
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        "群名称所有成员都能看到，也都能修改；清空后恢复显示「群聊（人数）」",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(enabled = !s.busy && renameText.isNotBlank(), onClick = {
+                    viewModel.renameGroup(renameText); showRename = false
+                }) { Text("保存") }
+            },
+            dismissButton = { TextButton(onClick = { showRename = false }) { Text("取消") } },
+            shape = AimShapes.lg,
+        )
+    }
+    if (showRemark) {
+        AlertDialog(
+            onDismissRequest = { showRemark = false },
+            title = { Text("设置备注") },
+            text = {
+                Column {
+                    AimTextField(remarkText, { remarkText = it }, label = "备注名")
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        "备注只保存在本机、只有你自己看得到，不会修改群名称，也不会通知群成员",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(enabled = !s.busy, onClick = { viewModel.setRemark(remarkText); showRemark = false }) { Text("保存") }
+            },
+            dismissButton = { TextButton(onClick = { showRemark = false }) { Text("取消") } },
+            shape = AimShapes.lg,
+        )
+    }
+    if (showNickname) {
+        AlertDialog(
+            onDismissRequest = { showNickname = false },
+            title = { Text("我在本群的昵称") },
+            text = {
+                Column {
+                    AimTextField(nicknameText, { nicknameText = it }, label = "群昵称")
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        "群内成员都会看到这个昵称；留空表示不设置，恢复为默认显示",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(enabled = !s.busy, onClick = { viewModel.setMyNickname(nicknameText); showNickname = false }) { Text("保存") }
+            },
+            dismissButton = { TextButton(onClick = { showNickname = false }) { Text("取消") } },
+            shape = AimShapes.lg,
+        )
     }
 }
 

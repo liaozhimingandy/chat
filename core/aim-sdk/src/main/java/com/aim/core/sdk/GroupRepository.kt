@@ -151,6 +151,25 @@ class GroupRepository @Inject constructor(
         loadDetail(groupID)
     }
 
+    /**
+     * 设置「我在本群的昵称」（微信群昵称语义：群内所有人都能看到，不影响我的全局昵称）。
+     *
+     * SDK 目前没有专门的群昵称方法，走遗留方法的通用入口 im.invoke("SetGroupMemberInfo")：
+     * 参数是 proto SetGroupMemberInfo 的 JSON，nickname 为 StringValue({value})。
+     * 服务端只允许本人改自己的昵称，普通成员也能改。
+     */
+    suspend fun setMyNickname(groupID: String, nickname: String): Result<Unit> = runCatching {
+        val me = sdk.currentUserID()
+        if (me.isBlank()) throw com.aim.core.common.AimError(com.aim.core.common.AimError.AUTH, "未登录")
+        val member = org.json.JSONObject()
+            .put("groupID", groupID)
+            .put("userID", me)
+            .put("nickname", org.json.JSONObject().put("value", nickname.trim()))
+        val args = org.json.JSONArray().put(member.toString())
+        sdk.ensureClient().im.invoke("SetGroupMemberInfo", args.toString())
+        loadDetail(groupID)
+    }
+
     suspend fun transferOwner(groupID: String, oldOwnerUserID: String, newOwnerUserID: String): Result<Unit> = runCatching {
         if (oldOwnerUserID == newOwnerUserID) throw com.aim.core.common.AimError(1001, "新群主不能是当前群主")
         sdk.ensureClient().im.transferGroupOwner(groupID, newOwnerUserID)

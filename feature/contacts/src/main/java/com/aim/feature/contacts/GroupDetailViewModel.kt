@@ -31,10 +31,14 @@ data class GroupDetailUiState(
     val muted: Boolean = false,
     val pinned: Boolean = false,
     val friends: List<Friend> = emptyList(),
+    val remark: String = "",
 ) {
     val myRole: Int get() = detail.members.firstOrNull { it.userID == myID }?.roleLevel ?: 20
     val isOwner: Boolean get() = myRole >= 100
     val isAdmin: Boolean get() = myRole >= 60
+
+    /** 我在本群的昵称：成员列表里我自己那条的昵称，空表示没设置。 */
+    val myNickname: String get() = detail.members.firstOrNull { it.userID == myID }?.nickname.orEmpty()
 }
 
 @HiltViewModel
@@ -61,12 +65,22 @@ class GroupDetailViewModel @Inject constructor(
         .map { it.friends }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
+    /** 群备注：本地存储，任何改动都会通过 version 触发表题刷新。 */
+    private val remarkFlow = com.aim.core.common.GroupRemarkStore.version
+        .map { com.aim.core.common.GroupRemarkStore.get(groupID) }
+        .stateIn(
+            viewModelScope,
+            SharingStarted.WhileSubscribed(5000),
+            com.aim.core.common.GroupRemarkStore.get(groupID),
+        )
+
     val state: StateFlow<GroupDetailUiState> = combine(repo.detail, notice, error, busy, myID) { d, n, e, b, me ->
         GroupDetailUiState(d, me, n, e, b, false)
     }.combine(finished) { st, f -> st.copy(finished = f) }
         .combine(mutedFlow) { st, muted -> st.copy(muted = muted) }
         .combine(pinnedFlow) { st, pinned -> st.copy(pinned = pinned) }
         .combine(friendsFlow) { st, friends -> st.copy(friends = friends) }
+        .combine(remarkFlow) { st, remark -> st.copy(remark = remark) }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), GroupDetailUiState(myID = sdk.currentUserID()))
 
     init {
@@ -119,6 +133,35 @@ class GroupDetailViewModel @Inject constructor(
 
     fun updateGroup(name: String, faceURL: String, introduction: String, notification: String) = runOp("群资料已更新") {
         repo.updateGroup(groupID, name.trim().ifBlank { null }, faceURL.trim().ifBlank { null }, introduction, notification)
+    }
+
+    /** 改群名称：产品要求群内所有成员都能改（服务端仅放开名称字段）。 */
+    fun renameGroup(name: String) {
+        val trimmed = name.trim()
+        if (trimmed.isEmpty()) {
+            error.value = "群名称不能为空"
+            return
+        }
+        runOp("群名称已更新") { repo.updateGroup(groupID, name = trimmed) }
+    }
+
+    /** 群备注：只存本机，仅自己可见，不改服务端群资料。 */
+    fun setRemark(remark: String) {
+        val trimmed = remark.trim()
+        com.aim.core.common.GroupRemarkStore.set(groupID, trimmed)
+        notice.value = if (trimmed.isEmpty()) "已清除群备注" else "备注已保存，仅自己可见"
+        viewModelScope.launch {
+            runCatching { conversationRepo.refresh() }
+            runCatching { contacts.refresh() }
+        }
+    }
+
+    /** 我在本群的昵称：群内所有人可见，空串表示恢复为不设置。 */
+    fun setMyNickname(nickname: String) {
+        val trimmed = nickname.trim()
+        runOp(if (trimmed.isEmpty()) "已清空我在本群的昵称" else "已更新我在本群的昵称：$trimmed") {
+            repo.setMyNickname(groupID, trimmed)
+        }
     }
     fun invite(userIDs: List<String>, reason: String) = runOp("成员已邀请") {
         repo.invite(groupID, userIDs, reason)
