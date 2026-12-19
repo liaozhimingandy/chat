@@ -108,8 +108,8 @@ class GroupRepository @Inject constructor(
     }
 
     suspend fun createGroup(groupName: String, memberUserIDs: List<String>): Result<GroupInfo> = runCatching {
+        // 建群允许空群名：服务端不校验群名，未命名群由界面运行时显示「群聊（人数）」，不写进群名
         val name = groupName.trim()
-        if (name.isBlank()) throw com.aim.core.common.AimError(1001, "群名称不能为空")
         val uid = sdk.currentUserID()
         val members = memberUserIDs.map { it.trim() }.filter { it.isNotBlank() && it != uid }.distinct()
         val created = sdk.ensureClient().im.createGroup(name, members)

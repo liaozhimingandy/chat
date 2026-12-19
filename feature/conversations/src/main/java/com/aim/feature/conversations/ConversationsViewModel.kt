@@ -68,8 +68,8 @@ class ConversationsViewModel @Inject constructor(
 
     fun createGroup(groupName: String, memberIDs: List<String>, onCreated: (String) -> Unit = {}) {
         viewModelScope.launch {
-            // 建群不要求输入群名：默认名称固定为「群聊」，人数只在界面运行时动态展示，不写进名称
-            val name = groupName.trim().ifBlank { "群聊" }
+            // 建群不要求输入群名：直接透传（通常为空），人数由界面运行时动态展示，不写进名称
+            val name = groupName.trim()
             groupRepo.createGroup(name, memberIDs)
                 .onSuccess { group ->
                     val convID = ConversationIds.group(group.groupID)
