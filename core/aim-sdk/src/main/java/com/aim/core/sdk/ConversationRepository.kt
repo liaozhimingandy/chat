@@ -105,11 +105,10 @@ class ConversationRepository @Inject constructor(
                 val friend = friends[peerID]
                 val group = groups[peerID]
                 val title: String = when {
-                    // 群名允许为空：未命名群显示「群聊（人数）」，人数取群信息实时值，不写进群名、不当群 ID 展示
+                    // 群统一按「群名（人数）」展示：群名空则用「群聊」，人数取群信息实时值，不写进群名、不当群 ID 展示
                     isGroup -> group?.let { g ->
-                        g.groupName.trim().ifBlank {
-                            if (g.memberCount > 0) "群聊（${g.memberCount}）" else "群聊"
-                        }
+                        val base = g.groupName.trim().ifBlank { "群聊" }
+                        if (g.memberCount > 0) "$base（${g.memberCount}）" else base
                     } ?: "群聊"
                     else -> friend?.remark?.ifBlank { user?.nickname ?: friend?.nickname ?: c.showName.ifBlank { peerID } }
                 }.orEmpty()

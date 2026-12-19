@@ -260,9 +260,9 @@ fun ChatScreen(
                 AimTopBar(
                     title = s.title.ifBlank { if (s.isGroup) "群聊" else "聊天" },
                     subtitle = buildString {
+                        // 人数已经写进标题「群名（N）」，副标题只补充状态，避免重复
                         if (s.isGroup) {
-                            append(if (s.memberCount > 0) "群聊 · ${s.memberCount} 名成员" else "群聊")
-                            if (s.muted) append(" · 已免打扰")
+                            if (s.muted) append("已免打扰")
                         } else if (s.muted) {
                             append("已免打扰")
                         }
