@@ -82,9 +82,40 @@ class SessionVault @Inject constructor(
     @Synchronized
     fun activeUserID(): String = prefs.getString("active_user", "").orEmpty()
 
+    @Synchronized
+    fun lastHomeUserID(): String = prefs.getString("last_home_user", "").orEmpty()
+
     fun activeSession(): AppSession? {
         val active = activeUserID()
         return sessions().firstOrNull { it.userID == active }
+    }
+
+    /**
+     * Account used for automatic sign-in on cold start:
+     * the account that most recently entered the main page takes priority, then the last active
+     * account, then the most recently saved session.
+     */
+    @Synchronized
+    fun defaultSession(): AppSession? {
+        val all = sessions()
+        if (all.isEmpty()) return null
+        val lastHome = lastHomeUserID()
+        if (lastHome.isNotBlank()) all.firstOrNull { it.userID == lastHome }?.let { return it }
+        val active = activeUserID()
+        if (active.isNotBlank()) all.firstOrNull { it.userID == active }?.let { return it }
+        return all.lastOrNull()
+    }
+
+    /** Records the account that is actually running on the main page, so the next cold start resumes it. */
+    @Synchronized
+    fun setLastHomeUser(userID: String) {
+        if (userID.isBlank()) return
+        if (sessions().any { it.userID == userID }) {
+            prefs.edit()
+                .putString("last_home_user", userID)
+                .putString("active_user", userID)
+                .apply()
+        }
     }
 
     @Synchronized
@@ -111,9 +142,14 @@ class SessionVault @Inject constructor(
     fun remove(userID: String) {
         val next = sessions().filterNot { it.userID == userID }
         write(next)
+        val editor = prefs.edit()
         if (activeUserID() == userID) {
-            prefs.edit().putString("active_user", next.firstOrNull()?.userID.orEmpty()).apply()
+            editor.putString("active_user", next.firstOrNull()?.userID.orEmpty())
         }
+        if (lastHomeUserID() == userID) {
+            editor.remove("last_home_user")
+        }
+        editor.apply()
     }
 
     private fun write(list: List<AppSession>) {

@@ -2,7 +2,6 @@ package com.aim.feature.search
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
-import com.aim.core.model.CapabilityNotes
 import com.aim.core.model.ConversationItem
 import com.aim.core.model.Friend
 import com.aim.core.model.GroupInfo
@@ -24,7 +23,7 @@ data class SearchUiState(
     val groups: List<GroupInfo> = emptyList(),
     val conversations: List<ConversationItem> = emptyList(),
     val refreshing: Boolean = false,
-    val limitation: String = CapabilityNotes.SEARCH_LOCAL,
+    val limitation: String = "当前仅搜索好友、群聊和已加载的会话，暂不支持消息全文搜索",
 ) {
     val hasQuery: Boolean get() = query.isNotBlank()
     val total: Int get() = friends.size + groups.size + conversations.size

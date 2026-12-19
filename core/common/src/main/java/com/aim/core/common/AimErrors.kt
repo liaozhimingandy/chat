@@ -9,7 +9,12 @@ class AimError(
     override val message: String,
     val kind: String = "error",
     val retryable: Boolean = false,
-) : Exception(message) {
+    val source: String = "unknown",
+    val occurredAt: Long = System.currentTimeMillis(),
+    val userId: String = "",
+    val correlationId: String? = null,
+    override val cause: Throwable? = null,
+) : Exception(message, cause) {
     companion object {
         const val NETWORK = 9001
         const val AUTH = 9002

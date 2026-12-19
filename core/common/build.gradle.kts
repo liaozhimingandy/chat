@@ -6,7 +6,13 @@ plugins {
 android {
     namespace = "com.aim.core.common"
     compileSdk = 36
-    defaultConfig { minSdk = 24 }
+    defaultConfig {
+        minSdk = 24
+        // 单条文本消息上限，编译期可配置：gradle.properties 的 aimMaxMessageChars 或 -PaimMaxMessageChars=xxx
+        val maxChars = (findProperty("aimMaxMessageChars") as String?)?.toIntOrNull()?.coerceIn(32, 20_000) ?: 512
+        buildConfigField("int", "MAX_MESSAGE_CHARS", maxChars.toString())
+    }
+    buildFeatures { buildConfig = true }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17

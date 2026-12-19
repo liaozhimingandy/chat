@@ -50,8 +50,15 @@ class ModelsTest {
         assertFalse(FriendRequest("a", "b", handleResult = 2).pending)
     }
 
+    @Test fun singleChatPeerIdParsesUserIdsContainingUnderscore() {
+        val conversationID = ConversationIds.direct("demo_probe_d", "probe_d_u_local_b")
+        assertEquals("si_demo_probe_d_probe_d_u_local_b", conversationID)
+        assertEquals("probe_d_u_local_b", ConversationIds.peerOf(conversationID, "demo_probe_d"))
+        assertEquals("demo_probe_d", ConversationIds.peerOf(conversationID, "probe_d_u_local_b"))
+    }
+
     @Test fun capabilityNotesDocumentRealSdkGaps() {
-        assertTrue(CapabilityNotes.GROUP_SEND.contains("sendText"))
+        assertTrue(CapabilityNotes.GROUP_SEND.contains("im.sendMessage"))
         assertTrue(CapabilityNotes.VIDEO_RENDER.contains("Renderer"))
         assertTrue(CapabilityNotes.SEARCH_LOCAL.contains("SearchLocalMessages"))
     }

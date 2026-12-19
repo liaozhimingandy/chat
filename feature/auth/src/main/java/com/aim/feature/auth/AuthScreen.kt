@@ -54,7 +54,10 @@ import com.aim.core.model.AppSession
 import com.aim.core.sdk.SessionState
 
 @Composable
-fun AuthScreen(viewModel: AuthViewModel = hiltViewModel()) {
+fun AuthScreen(
+    allowEndpointEdit: Boolean = false,
+    viewModel: AuthViewModel = hiltViewModel(),
+) {
     val state by viewModel.state.collectAsState()
     val form = state.form
     Box(
@@ -81,8 +84,11 @@ fun AuthScreen(viewModel: AuthViewModel = hiltViewModel()) {
                     Text("AIM", style = MaterialTheme.typography.displaySmall, color = MaterialTheme.colorScheme.onBackground)
                     Text("原生即时通讯客户端", style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
-                IconButton(onClick = viewModel::toggleServerConfig) {
-                    Icon(Icons.Rounded.Tune, contentDescription = "服务地址设置")
+                // 仅测试（debug）包提供端内服务地址配置；生产包不出现任何环境配置入口。
+                if (allowEndpointEdit) {
+                    IconButton(onClick = viewModel::toggleServerConfig) {
+                        Icon(Icons.Rounded.Tune, contentDescription = "服务地址设置")
+                    }
                 }
             }
             Spacer(Modifier.height(22.dp))
@@ -97,7 +103,7 @@ fun AuthScreen(viewModel: AuthViewModel = hiltViewModel()) {
                 Column(Modifier.padding(18.dp)) {
                     Text("登录 AIM", style = MaterialTheme.typography.titleLarge)
                     Spacer(Modifier.height(4.dp))
-                    Text("使用服务端签发的用户身份进入消息世界", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text("使用 AIM ID 或访问令牌登录，开始即时沟通", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     Spacer(Modifier.height(14.dp))
 
                     if (state.session is SessionState.Loading) {
@@ -107,38 +113,39 @@ fun AuthScreen(viewModel: AuthViewModel = hiltViewModel()) {
                             FilterChip(
                                 selected = form.mode == AuthMode.TOKEN,
                                 onClick = { viewModel.setMode(AuthMode.TOKEN) },
-                                label = { Text("Token 登录") },
+                                label = { Text("令牌登录") },
                                 colors = FilterChipDefaults.filterChipColors(selectedContainerColor = MaterialTheme.colorScheme.primaryContainer, selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer),
                             )
                             FilterChip(
                                 selected = form.mode == AuthMode.BROKER,
                                 onClick = { viewModel.setMode(AuthMode.BROKER) },
-                                label = { Text("Broker 账号登录") },
+                                label = { Text("账号登录") },
                                 colors = FilterChipDefaults.filterChipColors(selectedContainerColor = MaterialTheme.colorScheme.primaryContainer, selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer),
                             )
                         }
                         Spacer(Modifier.height(10.dp))
 
                         if (form.mode == AuthMode.TOKEN) {
-                            AimTextField(value = form.userID, onValueChange = viewModel::setUserID, label = "用户 ID（可选，JWT 可解析时可留空）", leadingIcon = Icons.Rounded.Person)
+                            AimTextField(value = form.userID, onValueChange = viewModel::setUserID, label = "AIM ID（可选）", leadingIcon = Icons.Rounded.Person)
                             Spacer(Modifier.height(10.dp))
                             AimTextField(
                                 value = form.token, onValueChange = viewModel::setToken,
-                                label = "用户 Token", placeholder = "粘贴 AIM 用户 Token",
+                                label = "访问令牌", placeholder = "粘贴访问令牌",
                                 leadingIcon = Icons.Rounded.Settings, singleLine = true,
                                 visualTransformation = PasswordVisualTransformation(),
                             )
                         } else {
-                            AimTextField(value = form.userID, onValueChange = viewModel::setUserID, label = "账号（用户 ID）", leadingIcon = Icons.Rounded.Person)
+                            AimTextField(value = form.userID, onValueChange = viewModel::setUserID, label = "账号（AIM ID）", leadingIcon = Icons.Rounded.Person)
                             Spacer(Modifier.height(10.dp))
                             AimTextField(value = form.nickname, onValueChange = viewModel::setNickname, label = "昵称（新注册或更新展示）")
                             Spacer(Modifier.height(10.dp))
-                            AimInfoBanner("Broker 当前协议为 userID + nickname，无密码字段；密码登录被服务端接口缺口阻断，不会在客户端伪造密码认证。", tone = com.aim.core.design.components.AimBannerTone.WARNING)
+                            AimInfoBanner("输入 AIM ID 和昵称即可登录；首次使用会自动创建账号。", tone = com.aim.core.design.components.AimBannerTone.INFO)
                         }
 
-                        if (form.message != null) {
+                        val sessionError = (state.session as? SessionState.SignedOut)?.error
+                        if (form.message != null || sessionError != null) {
                             Spacer(Modifier.height(10.dp))
-                            AimInfoBanner(form.message ?: "", tone = com.aim.core.design.components.AimBannerTone.ERROR, actionLabel = "关闭", onAction = viewModel::clearMessage)
+                            AimInfoBanner(form.message ?: sessionError ?: "", tone = com.aim.core.design.components.AimBannerTone.ERROR, actionLabel = "关闭", onAction = viewModel::clearMessage)
                         }
                         if (form.info != null) {
                             Spacer(Modifier.height(10.dp))
@@ -147,7 +154,7 @@ fun AuthScreen(viewModel: AuthViewModel = hiltViewModel()) {
 
                         Spacer(Modifier.height(16.dp))
                         AimPrimaryButton(
-                            text = if (form.busy) "登录中…" else if (form.mode == AuthMode.TOKEN) "Token 登录" else "账号登录",
+                            text = if (form.busy) "登录中…" else "登录",
                             onClick = viewModel::login,
                             modifier = Modifier.fillMaxWidth(),
                             loading = form.busy,
@@ -162,19 +169,19 @@ fun AuthScreen(viewModel: AuthViewModel = hiltViewModel()) {
                 }
             }
 
-            if (form.showServerConfig) {
+            if (allowEndpointEdit && form.showServerConfig) {
                 Spacer(Modifier.height(14.dp))
                 Surface(modifier = Modifier.fillMaxWidth(), shape = AimShapes.lg, color = MaterialTheme.colorScheme.surface) {
                     Column(Modifier.padding(16.dp)) {
                         Text("服务端地址", style = MaterialTheme.typography.titleMedium)
                         Spacer(Modifier.height(4.dp))
-                        Text("正式环境默认使用 https://api-im.alsoapp.com 与 wss://api-ws.alsoapp.com，并通过内置 AIM 根 CA 校验 TLS。", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text("正式环境默认使用安全加密连接；如需切换环境，可在下方修改服务地址。", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         Spacer(Modifier.height(10.dp))
-                        AimTextField(form.apiUrl, viewModel::setApiUrl, label = "AIM API（HTTP）")
+                        AimTextField(form.apiUrl, viewModel::setApiUrl, label = "HTTP API 地址")
                         Spacer(Modifier.height(8.dp))
-                        AimTextField(form.wsUrl, viewModel::setWsUrl, label = "AIM Gateway（WebSocket）")
+                        AimTextField(form.wsUrl, viewModel::setWsUrl, label = "WebSocket 网关地址")
                         Spacer(Modifier.height(8.dp))
-                        AimTextField(form.brokerUrl, viewModel::setBrokerUrl, label = "Token Broker（HTTP）")
+                        AimTextField(form.brokerUrl, viewModel::setBrokerUrl, label = "Token Broker 地址")
                         Spacer(Modifier.height(10.dp))
                         AimPrimaryButton("保存服务地址", viewModel::saveServerConfig, modifier = Modifier.fillMaxWidth())
                     }
@@ -189,7 +196,7 @@ fun AuthScreen(viewModel: AuthViewModel = hiltViewModel()) {
                 saved.forEach { s -> SavedAccountCard(s, enabled = !form.busy, onSwitch = { viewModel.switchAccount(s.userID) }) }
             }
             Spacer(Modifier.height(28.dp))
-            Text("AIM Android 26.12-beta · 原生 Compose / AIM SDK / LiveKit", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.align(Alignment.CenterHorizontally))
+            Text("AIM Android · 安全即时通讯", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.align(Alignment.CenterHorizontally))
         }
     }
 }

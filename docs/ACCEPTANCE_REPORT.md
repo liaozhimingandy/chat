@@ -6,7 +6,7 @@
 
 日期：2026-12-17
 仓库：`D:\temp\im\chat`（分支 `main`，本地仓库，按任务要求**未推送远程**）
-版本：`26.12-beta`（`versionCode 1`，`applicationId com.aim.android`）
+版本：`26.12-beta`（`versionCode 1`，`applicationId com.alsoapp.im`）
 
 ---
 

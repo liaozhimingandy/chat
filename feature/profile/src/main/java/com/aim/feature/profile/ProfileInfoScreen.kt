@@ -1,0 +1,134 @@
+package com.aim.feature.profile
+
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.hilt.navigation.compose.hiltViewModel
+import com.aim.core.design.components.AimAvatar
+import com.aim.core.design.components.AimBannerTone
+import com.aim.core.design.components.AimInfoBanner
+import com.aim.core.design.components.AimPrimaryButton
+import com.aim.core.design.components.AimSectionCard
+import com.aim.core.design.components.AimTextField
+import com.aim.core.design.components.AimTopBar
+import com.aim.core.sdk.SessionState
+
+@Composable
+fun ProfileInfoScreen(
+    onBack: () -> Unit,
+    onOpenMyQr: () -> Unit = {},
+    viewModel: ProfileViewModel = hiltViewModel(),
+) {
+    val s by viewModel.state.collectAsState()
+    val user = (s.session as? SessionState.SignedIn)?.user
+    val clipboard = LocalClipboardManager.current
+    var nickname by remember(user?.userID) { mutableStateOf(user?.nickname.orEmpty()) }
+    var faceURL by remember(user?.userID) { mutableStateOf(user?.faceURL.orEmpty()) }
+    LaunchedEffect(user?.nickname) {
+        if (!user?.nickname.isNullOrBlank()) nickname = user?.nickname.orEmpty()
+    }
+    LaunchedEffect(user?.faceURL) {
+        if (!user?.faceURL.isNullOrBlank()) faceURL = user?.faceURL.orEmpty()
+    }
+    val avatarPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
+        if (uri != null) viewModel.uploadAvatar(uri)
+    }
+
+    Column(Modifier.fillMaxSize().imePadding()) {
+        AimTopBar(title = "个人资料", onBack = onBack)
+        Column(
+            Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 8.dp),
+        ) {
+            if (s.notice != null) {
+                AimInfoBanner(s.notice ?: "", tone = AimBannerTone.SUCCESS, actionLabel = "关闭", onAction = viewModel::clearMessage, modifier = Modifier.padding(bottom = 8.dp))
+            }
+            if (s.error != null) {
+                AimInfoBanner(s.error ?: "", tone = AimBannerTone.ERROR, actionLabel = "关闭", onAction = viewModel::clearMessage, modifier = Modifier.padding(bottom = 8.dp))
+            }
+            AimSectionCard {
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(vertical = 4.dp)) {
+                    AimAvatar(nickname.ifBlank { user?.displayName ?: "用户" }, faceURL.ifBlank { null }, size = 64.dp)
+                    Spacer(Modifier.width(14.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text(nickname.ifBlank { "未设置昵称" }, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
+                        Spacer(Modifier.height(2.dp))
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                "AIM ID：${user?.userID.orEmpty()}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.weight(1f),
+                            )
+                            IconButton(
+                                enabled = !user?.userID.isNullOrBlank(),
+                                onClick = {
+                                    user?.userID?.takeIf { it.isNotBlank() }?.let {
+                                        clipboard.setText(AnnotatedString(it))
+                                        viewModel.showNotice("已复制 AIM ID")
+                                    }
+                                },
+                            ) { Icon(Icons.Rounded.ContentCopy, contentDescription = "复制 AIM ID") }
+                        }
+                    }
+                }
+                Spacer(Modifier.height(14.dp))
+                Text("昵称与公开头像地址", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Spacer(Modifier.height(6.dp))
+                AimTextField(nickname, { nickname = it }, label = "昵称", placeholder = "输入显示名称")
+                Spacer(Modifier.height(10.dp))
+                AimTextField(faceURL, { faceURL = it }, label = "头像地址", placeholder = "https://…（可选）")
+                Spacer(Modifier.height(6.dp))
+                Text("头像地址留空时使用昵称首字作为头像。", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            Spacer(Modifier.height(16.dp))
+            AimPrimaryButton(
+                    text = if (s.busy) "处理中…" else "从相册更换头像",
+                    onClick = {
+                        avatarPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                    },
+                    enabled = !s.busy,
+                    loading = false,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Spacer(Modifier.height(10.dp))
+                AimPrimaryButton(
+                    text = if (s.busy) "保存中…" else "保存资料",
+                    onClick = { viewModel.updateProfile(nickname.trim(), faceURL.trim()) },
+                    enabled = nickname.isNotBlank() && !s.busy,
+                    loading = s.busy,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            Spacer(Modifier.height(24.dp))
+        }
+    }
+}

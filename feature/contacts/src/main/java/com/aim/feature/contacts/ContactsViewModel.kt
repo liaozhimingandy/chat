@@ -6,10 +6,12 @@ import com.aim.core.model.AimUser
 import com.aim.core.model.Friend
 import com.aim.core.model.FriendRequest
 import com.aim.core.model.GroupInfo
+import com.aim.core.sdk.AuthRepository
 import com.aim.core.sdk.ContactRepository
 import com.aim.core.sdk.ContactsState
 import com.aim.core.sdk.GroupRepository
 import com.aim.core.sdk.GroupsState
+import com.aim.core.sdk.SessionState
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -24,6 +26,7 @@ enum class ContactsTab(val label: String) { FRIENDS("好友"), GROUPS("群组"),
 data class ContactsUiState(
     val contacts: ContactsState = ContactsState(),
     val groups: GroupsState = GroupsState(),
+    val self: AimUser? = null,
     val tab: ContactsTab = ContactsTab.FRIENDS,
     val query: String = "",
     val message: String? = null,
@@ -35,6 +38,7 @@ data class ContactsUiState(
 class ContactsViewModel @Inject constructor(
     private val contactsRepo: ContactRepository,
     private val groupRepo: GroupRepository,
+    private val auth: AuthRepository,
 ) : ViewModel() {
     private val tab = MutableStateFlow(ContactsTab.FRIENDS)
     private val query = MutableStateFlow("")
@@ -62,7 +66,9 @@ class ContactsViewModel @Inject constructor(
                 it.displayName.contains(q, true) || it.groupID.contains(q, true)
             }
             val filteredRequests = if (q.isBlank()) c.requests else c.requests.filter { it.nickname.contains(q, true) || it.fromUserID.contains(q, true) }
-            ContactsUiState(c.copy(friends = filteredFriends, requests = filteredRequests), g.copy(groups = filteredGroups), t, q, msg, err, b)
+            ContactsUiState(c.copy(friends = filteredFriends, requests = filteredRequests), g.copy(groups = filteredGroups), null, t, q, msg, err, b)
+        }.combine(auth.state) { ui, session ->
+            ui.copy(self = (session as? SessionState.SignedIn)?.user)
         }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), ContactsUiState())
 
     init { refresh() }
@@ -104,11 +110,12 @@ class ContactsViewModel @Inject constructor(
         viewModelScope.launch { contactsRepo.removeBlack(userID).onSuccess { message.value = "已移出黑名单" }.onFailure { error.value = it.message } }
     }
 
-    fun createGroup(name: String, memberCSV: String) {
+    fun createGroup(name: String, memberIDs: List<String>) {
         viewModelScope.launch {
             busy.value = true
-            val members = memberCSV.split(",", "，", " ", "\n").map { it.trim() }.filter { it.isNotBlank() }
-            groupRepo.createGroup(name, members)
+            // 建群不要求输入群名：默认名称固定为「群聊」，人数只在界面运行时动态展示，不写进名称
+            val finalName = name.trim().ifBlank { "群聊" }
+            groupRepo.createGroup(finalName, memberIDs)
                 .onSuccess { message.value = "已创建群聊：${it.displayName}"; tab.value = ContactsTab.GROUPS }
                 .onFailure { error.value = it.message }
             busy.value = false

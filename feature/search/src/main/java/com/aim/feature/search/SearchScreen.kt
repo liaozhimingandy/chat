@@ -15,8 +15,8 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
-import androidx.compose.material.icons.rounded.Groups
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -56,15 +56,15 @@ fun SearchScreen(
         AimSearchField(
             value = s.query,
             onValueChange = viewModel::setQuery,
-            placeholder = "搜索好友、群组、会话标题或最新消息预览",
+            placeholder = "搜索好友、群聊或会话",
             modifier = Modifier.padding(horizontal = 16.dp),
         )
         Spacer(Modifier.height(8.dp))
         AimInfoBanner(s.limitation, tone = AimBannerTone.INFO, modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp))
         when {
-            !s.hasQuery -> AimEmptyState("输入关键词开始搜索", "支持好友备注/昵称/ID/标签、群名称/群 ID/简介、会话标题与最新预览", Icons.Rounded.Groups)
-            s.total == 0 && s.refreshing -> com.aim.core.design.components.AimLoading("正在刷新本地索引…")
-            s.total == 0 -> AimEmptyState("没有匹配结果", "未在好友、群组和已加载会话中找到「${s.query.trim()}」", Icons.Rounded.Groups)
+            !s.hasQuery -> AimEmptyState("输入关键词开始搜索", "可搜索好友的昵称、备注、ID、标签，以及群聊名称和会话", Icons.Rounded.Search)
+            s.total == 0 && s.refreshing -> com.aim.core.design.components.AimLoading("正在刷新搜索数据…")
+            s.total == 0 -> AimEmptyState("没有匹配结果", "未在好友、群聊和已加载会话中找到「${s.query.trim()}」", Icons.Rounded.Search)
             else -> LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 24.dp)) {
                 if (s.friends.isNotEmpty()) {
                     item { SectionHeader("好友", s.friends.size) }
@@ -76,7 +76,7 @@ fun SearchScreen(
                             Column(Modifier.weight(1f)) {
                                 Text(f.displayName, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
                                 Text(
-                                    "用户 ID：${f.friendUserID}" + (if (f.tags.isNotEmpty()) " · " + f.tags.joinToString(" ") { "#$it" } else ""),
+                                    "AIM ID：${f.friendUserID}" + (if (f.tags.isNotEmpty()) " · " + f.tags.joinToString(" ") { "#$it" } else ""),
                                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis,
                                 )
                             }
@@ -91,14 +91,14 @@ fun SearchScreen(
                             AimGroupAvatar(listOf(g.groupName.ifBlank { "群" }), size = 44.dp)
                             Spacer(Modifier.width(10.dp))
                             Column(Modifier.weight(1f)) {
-                                Text(g.groupName.ifBlank { g.groupID }, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-                                Text("${g.memberCount} 人 · 群 ID ${g.groupID}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(g.groupName.ifBlank { "未命名群聊" }, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                                Text("${g.memberCount} 名成员", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             }
                         }
                     }
                 }
                 if (s.conversations.isNotEmpty()) {
-                    item { SectionHeader("会话（标题/最新预览）", s.conversations.size) }
+                    item { SectionHeader("会话", s.conversations.size) }
                     items(s.conversations.size) { i ->
                         val c = s.conversations[i]
                         Row(Modifier.fillMaxWidth().clickable { onOpenConversation(c.conversationID) }.padding(horizontal = 16.dp, vertical = 9.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -106,7 +106,7 @@ fun SearchScreen(
                             else AimAvatar(c.title, c.faceURL, size = 44.dp)
                             Spacer(Modifier.width(10.dp))
                             Column(Modifier.weight(1f)) {
-                                Text(c.title.ifBlank { c.conversationID }, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                                Text(c.title.ifBlank { "会话" }, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
                                 Text(c.preview.ifBlank { "（暂无文本预览）" }, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             }
                         }

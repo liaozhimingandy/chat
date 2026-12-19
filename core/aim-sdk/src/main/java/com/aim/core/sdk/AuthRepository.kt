@@ -1,9 +1,10 @@
 package com.aim.core.sdk
 
 import com.aim.core.common.AimError
+import com.aim.core.common.AimVoicePlayer
 import com.aim.core.model.AppSession
 import com.aim.core.model.AimUser
-import com.aim.core.model.ServerConfig
+import com.aim.core.sdk.event.AimSdkEvent
 import com.aim.core.storage.JwtUtils
 import com.aim.core.storage.SessionVault
 import com.aim.core.storage.SettingsStore
@@ -13,9 +14,9 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -33,7 +34,7 @@ sealed interface SessionState {
 @Singleton
 class AuthRepository @Inject constructor(
     private val sdk: AimSdkManager,
-    private val api: AimHttpApi,
+    private val broker: AimTokenBrokerApi,
     private val vault: SessionVault,
     private val settings: SettingsStore,
 ) {
@@ -43,11 +44,16 @@ class AuthRepository @Inject constructor(
 
     init {
         scope.launch {
-            sdk.signals.collect { signal ->
-                when (signal.type) {
-                    "im.conn.kicked_offline" -> onKickedOffline()
-                    "OnUserTokenExpired", "OnUserTokenInvalid", "im.conn.user_token_expired", "im.conn.user_token_invalid" -> onTokenExpired()
-                    "rtc.token.expiring" -> Unit // LiveKit token refresh is owned by Core/Engine; no client token refresh endpoint.
+            sdk.events.collect { event ->
+                when (event) {
+                    is AimSdkEvent.Connection -> when (event.state) {
+                        SdkConnectionState.KICKED -> onKickedOffline()
+                        SdkConnectionState.TOKEN_EXPIRED -> onTokenExpired()
+                        else -> Unit
+                    }
+                    is AimSdkEvent.User -> if (event.type == "im.user.self_updated") refreshSelf()
+                    is AimSdkEvent.Rtc -> if (event.type == "rtc.token.expiring") Unit // LiveKit token refresh is owned by Core/Engine.
+                    else -> Unit
                 }
             }
         }
@@ -55,31 +61,41 @@ class AuthRepository @Inject constructor(
     }
 
     suspend fun bootstrap() {
-        val cfg = settings.serverConfigOnce()
-        api.configure(cfg.apiUrl, null)
         _state.value = SessionState.Loading
-        val active = vault.activeSession()
-        if (active == null) {
-            _state.value = SessionState.SignedOut(vault.sessions())
+        val all = vault.sessions()
+        if (all.isEmpty()) {
+            _state.value = SessionState.SignedOut(emptyList())
             return
         }
-        try {
-            val users = api.getUsersInfo(listOf(active.userID), active.token)
-            val user = users.firstOrNull() ?: throw AimError(AimError.AUTH, "Token 与用户不匹配或用户不存在")
-            api.configure(cfg.apiUrl, active.token)
-            withTimeout(30_000) { sdk.login(active.userID, active.token) }
-            val session = active.copy(nickname = user.nickname, faceURL = user.faceURL)
-            vault.upsert(session, makeActive = true)
-            _state.value = SessionState.SignedIn(user, session)
-        } catch (e: Throwable) {
-            val err = sdk.mapError(e)
-            if (err.code == AimError.AUTH || err.code == 1507 || err.code == 1506) {
-                vault.remove(active.userID)
-                _state.value = SessionState.SignedOut(vault.sessions(), "已保存的登录已失效：${err.message}")
-            } else {
+        // 默认账号 = 最后在主页运行的账号；若它已失效，再按最近保存顺序尝试其他已保存账号。
+        val candidates = buildList {
+            vault.defaultSession()?.let { add(it) }
+            all.asReversed().forEach { s -> if (none { it.userID == s.userID }) add(s) }
+        }
+        var lastError: String? = null
+        for (candidate in candidates) {
+            try {
+                completeLogin(AimUser(candidate.userID, candidate.nickname, candidate.faceURL), candidate.token)
+                return
+            } catch (e: Throwable) {
+                val err = sdk.mapError(e)
+                runCatching { withTimeoutOrNull(4_000) { sdk.logout() } }
+                if (err.code == AimError.AUTH || err.code == 1507 || err.code == 1506) {
+                    vault.remove(candidate.userID)
+                    lastError = "已保存的登录已失效：${err.message}"
+                    continue
+                }
+                // 网络/服务端瞬时错误：保留已保存登录，避免下次重启丢失自动登录信息。
                 _state.value = SessionState.SignedOut(vault.sessions(), "自动登录失败：${err.message}")
+                return
             }
         }
+        _state.value = SessionState.SignedOut(vault.sessions(), lastError ?: "没有可用的已保存登录")
+    }
+
+    /** 主页面真正展示当前账号时调用，持久化“最后在主页运行的账号”。 */
+    fun onHomeEntered(userID: String) {
+        if (userID.isNotBlank()) vault.setLastHomeUser(userID)
     }
 
     suspend fun loginWithBroker(userID: String, nickname: String, register: Boolean = false): Result<Unit> = runCatching {
@@ -89,14 +105,11 @@ class AuthRepository @Inject constructor(
         try {
             val cfg = settings.serverConfigOnce()
             val (token, brokerUser) = if (register) {
-                api.brokerRegister(cfg.brokerUrl, uid, nickname.trim().ifBlank { uid }, "")
+                broker.brokerRegister(cfg.brokerUrl, uid, nickname.trim().ifBlank { uid }, "")
             } else {
-                api.brokerLogin(cfg.brokerUrl, uid, nickname.trim())
+                broker.brokerLogin(cfg.brokerUrl, uid, nickname.trim())
             }
-            api.configure(cfg.apiUrl, token)
-            val users = api.getUsersInfo(listOf(uid), token)
-            val user = users.firstOrNull() ?: brokerUser.copy(userID = uid)
-            completeLogin(cfg, user.copy(nickname = user.nickname.ifBlank { brokerUser.nickname }), token)
+            completeLogin(brokerUser.copy(userID = uid), token)
         } catch (e: Throwable) {
             _state.value = SessionState.SignedOut(vault.sessions(), sdk.mapError(e).message)
             throw e
@@ -112,48 +125,74 @@ class AuthRepository @Inject constructor(
             val uid = userIDHint.trim().ifBlank { claimUserId }
             if (uid.isBlank()) throw AimError(1001, "无法从 Token 解析 UserID，请同时填写用户 ID")
             if (JwtUtils.platformId(token) == 10) throw AimError(1001, "管理员 Token 不能直接登录，请使用用户 Token")
-            val cfg = settings.serverConfigOnce()
-            api.configure(cfg.apiUrl, token)
-            val users = api.getUsersInfo(listOf(uid), token)
-            val user = users.firstOrNull() ?: throw AimError(1002, "用户 $uid 不存在或 Token 不匹配")
-            completeLogin(cfg, user, token)
+            completeLogin(AimUser(uid, uid), token)
         } catch (e: Throwable) {
             _state.value = SessionState.SignedOut(vault.sessions(), sdk.mapError(e).message)
             throw e
         }
     }
 
-    private suspend fun completeLogin(cfg: ServerConfig, user: AimUser, token: String) {
-        api.configure(cfg.apiUrl, token)
-        withTimeout(30_000) { sdk.login(user.userID, token) }
+    /**
+     * Login is owned by SDK Core. After auth.login succeeds, the profile is read
+     * from the SDK Core public user API; the broker response is only used as the
+     * identity hint passed into login.
+     */
+    private suspend fun completeLogin(hint: AimUser, token: String): AimUser {
+        val uid = hint.userID
+        withTimeout(30_000) { sdk.login(uid, token) }
+        // Cold-start profile fetch can return empty/fail before user sync completes. Login itself has
+        // succeeded, so fall back to the saved identity instead of dropping the user back to AuthScreen;
+        // refreshSelf() fills in the latest nickname/faceURL asynchronously.
+        val fetched = runCatching {
+            withTimeoutOrNull(6_000) { fetchUser(uid) }
+        }.getOrNull()
+        val user = fetched ?: hint.copy(nickname = hint.nickname.ifBlank { uid })
         val session = AppSession(user.userID, token, user.nickname, user.faceURL, JwtUtils.expiresAt(token))
         vault.upsert(session, makeActive = true)
+        vault.setLastHomeUser(user.userID)
         _state.value = SessionState.SignedIn(user, session)
+        if (fetched == null) {
+            scope.launch { runCatching { refreshSelf() } }
+        }
+        return user
+    }
+
+    private suspend fun fetchUser(userID: String): AimUser? {
+        val profile = sdk.ensureClient().user.usersInfo(listOf(userID)).firstOrNull { it.userID == userID } ?: return null
+        return AimUser(profile.userID, profile.nickname, profile.faceURL, profile.createTime)
     }
 
     suspend fun switchAccount(userID: String): Result<Unit> = runCatching {
         val target = vault.sessions().firstOrNull { it.userID == userID } ?: throw AimError(AimError.AUTH, "账号不存在")
         val current = (_state.value as? SessionState.SignedIn)
-        _state.value = current?.copy(switching = true, error = null) ?: SessionState.Loading
+        // Drop straight to Loading so the previous account's composables/repositories are disposed
+        // before the SDK logs out; no old-account data stays visible during or after the switch.
+        _state.value = SessionState.Loading
         try {
             withTimeout(10_000) { sdk.logout() }
-            val cfg = settings.serverConfigOnce()
-            api.configure(cfg.apiUrl, target.token)
-            val users = api.getUsersInfo(listOf(target.userID), target.token)
-            val user = users.firstOrNull() ?: throw AimError(AimError.AUTH, "保存的 Token 已失效，请重新登录")
-            vault.setActive(target.userID)
-            withTimeout(30_000) { sdk.login(target.userID, target.token) }
-            val session = target.copy(nickname = user.nickname, faceURL = user.faceURL)
-            vault.upsert(session, makeActive = true)
-            _state.value = SessionState.SignedIn(user, session)
+            val hint = AimUser(target.userID, target.nickname, target.faceURL)
+            completeLogin(hint, target.token)
         } catch (e: Throwable) {
             val err = sdk.mapError(e)
             if (err.code == AimError.AUTH || err.code == 1507) vault.remove(target.userID)
-            val previous = current ?: SessionState.SignedOut(vault.sessions(), err.message)
-            _state.value = when (val p = previous) {
-                is SessionState.SignedIn -> p.copy(error = "切换账号失败：${err.message}")
-                is SessionState.SignedOut -> p.copy(error = "切换账号失败：${err.message}")
-                else -> SessionState.SignedOut(vault.sessions(), "切换账号失败：${err.message}")
+            val message = "切换账号失败：${err.message}"
+            if (current != null) {
+                // sdk.logout() may already have run, so restore the previous account with a real
+                // login instead of showing a SignedIn UI backed by a logged-out SDK.
+                val restored = runCatching {
+                    completeLogin(AimUser(current.user.userID, current.user.nickname, current.user.faceURL), current.session.token)
+                }
+                if (restored.isSuccess) {
+                    (_state.value as? SessionState.SignedIn)?.let { _state.value = it.copy(error = message) }
+                } else {
+                    runCatching { sdk.logout() }
+                    _state.value = SessionState.SignedOut(
+                        vault.sessions(),
+                        "$message；恢复原账号失败，请重新登录",
+                    )
+                }
+            } else {
+                _state.value = SessionState.SignedOut(vault.sessions(), message)
             }
             throw e
         }
@@ -164,7 +203,7 @@ class AuthRepository @Inject constructor(
         try {
             sdk.logout()
         } finally {
-            api.token = ""
+            runCatching { AimVoicePlayer.reset() }
             if (current != null) vault.remove(current.user.userID)
             _state.value = SessionState.SignedOut(vault.sessions())
         }
@@ -174,19 +213,23 @@ class AuthRepository @Inject constructor(
         val current = _state.value as? SessionState.SignedIn ?: throw AimError(AimError.AUTH, "未登录")
         val token = rawToken.trim().replace(Regex("^Bearer\\s+", RegexOption.IGNORE_CASE), "")
         if (token.isBlank()) throw AimError(1001, "Token 不能为空")
-        val cfg = settings.serverConfigOnce()
-        api.configure(cfg.apiUrl, token)
-        val users = api.getUsersInfo(listOf(current.user.userID), token)
-        if (users.none { it.userID == current.user.userID }) throw AimError(AimError.AUTH, "Token 与当前用户不匹配")
-        sdk.setToken(token, JwtUtils.expiresAt(token))
+        val expiresAt = JwtUtils.expiresAt(token)
+        sdk.setToken(token, expiresAt)
+        try {
+            val user = fetchUser(current.user.userID) ?: throw AimError(AimError.AUTH, "Token 与当前用户不匹配")
+            if (user.userID != current.user.userID) throw AimError(AimError.AUTH, "Token 与当前用户不匹配")
+        } catch (e: Throwable) {
+            runCatching { sdk.setToken(current.session.token, current.session.expiresAt) }
+            throw e
+        }
         vault.updateToken(current.user.userID, token)
-        val updated = current.session.copy(token = token, expiresAt = JwtUtils.expiresAt(token))
+        val updated = current.session.copy(token = token, expiresAt = expiresAt)
         _state.value = current.copy(session = updated, error = null)
     }
 
     suspend fun updateProfile(nickname: String, faceURL: String): Result<Unit> = runCatching {
         val current = _state.value as? SessionState.SignedIn ?: throw AimError(AimError.AUTH, "未登录")
-        api.updateProfile(current.user.userID, nickname.trim(), faceURL.trim())
+        sdk.ensureClient().user.updateSelfInfo(nickname.trim(), faceURL.trim())
         val user = current.user.copy(nickname = nickname.trim(), faceURL = faceURL.trim())
         val session = current.session.copy(nickname = user.nickname, faceURL = user.faceURL)
         vault.upsert(session, makeActive = true)
@@ -199,6 +242,17 @@ class AuthRepository @Inject constructor(
             is SessionState.SignedIn -> _state.value = s.copy(error = null)
             else -> Unit
         }
+    }
+
+    private suspend fun refreshSelf() {
+        val current = _state.value as? SessionState.SignedIn ?: return
+        runCatching { fetchUser(current.user.userID) }
+            .onSuccess { user ->
+                if (user == null) return@onSuccess
+                val session = current.session.copy(nickname = user.nickname, faceURL = user.faceURL)
+                runCatching { vault.upsert(session, makeActive = true) }
+                _state.value = current.copy(user = user, session = session, error = null)
+            }
     }
 
     private suspend fun onKickedOffline() {

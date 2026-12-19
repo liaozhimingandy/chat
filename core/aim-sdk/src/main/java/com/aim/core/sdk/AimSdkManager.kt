@@ -2,8 +2,22 @@ package com.aim.core.sdk
 
 import android.app.Application
 import android.content.Context
+import com.aim.core.common.AimError
 import com.aim.core.model.AppSession
 import com.aim.core.model.ServerConfig
+import com.aim.core.sdk.event.AimConnectionListener
+import com.aim.core.sdk.event.AimBusinessListener
+import com.aim.core.sdk.event.AimConversationListener
+import com.aim.core.sdk.event.AimErrorSource
+import com.aim.core.sdk.event.AimFriendshipListener
+import com.aim.core.sdk.event.AimGroupListener
+import com.aim.core.sdk.event.AimLifecycleListener
+import com.aim.core.sdk.event.AimMessageListener
+import com.aim.core.sdk.event.AimRtcListener
+import com.aim.core.sdk.event.AimSdkError
+import com.aim.core.sdk.event.AimSdkEvent
+import com.aim.core.sdk.event.AimSdkEventAdapter
+import com.aim.core.sdk.event.AimUserListener
 import com.aim.core.storage.AimSdkStorageConfig
 import com.aim.core.storage.DeviceIdProvider
 import com.aim.core.storage.SettingsStore
@@ -14,11 +28,8 @@ import im.aim.sdk.AIMException
 import im.aim.sdk.AIMIdentity
 import im.aim.sdk.AIMLifecycle
 import im.aim.sdk.AIMMediaEngine
-import im.aim.sdk.AimNative
-import im.aim.sdk.AimResultCallback
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -27,19 +38,19 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import org.json.JSONObject
 import java.io.IOException
 import javax.inject.Inject
 import javax.inject.Singleton
-import kotlin.coroutines.resume
-import kotlin.coroutines.resumeWithException
 
 enum class SdkConnectionState(val label: String) {
     CLOSED("未连接"), INITIALIZING("初始化中"), READY("已就绪"), CONNECTING("连接中"),
-    CONNECTED("已连接"), FAILED("连接失败"), KICKED("已在其他设备登录"), LOGGED_OUT("未登录"),
+    RECONNECTING("重连中"), CONNECTED("已连接"), FAILED("连接失败"),
+    TOKEN_EXPIRED("登录态失效"), DISCONNECTED("连接已断开"),
+    KICKED("已在其他设备登录"), LOGGED_OUT("未登录"),
 }
 
 data class SdkSignal(
@@ -55,6 +66,7 @@ class AimSdkManager @Inject constructor(
     private val storageConfig: AimSdkStorageConfig,
     private val deviceIdProvider: DeviceIdProvider,
     private val settingsStore: SettingsStore,
+    private val eventAdapter: AimSdkEventAdapter,
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val stateLock = Any()
@@ -62,17 +74,46 @@ class AimSdkManager @Inject constructor(
     private var client: AIMClient? = null
     private var mediaEngine: AIMMediaEngine? = null
     private var lifecycle: AIMLifecycle? = null
-    private var eventJob: Job? = null
     private var loginUserID: String = ""
 
-    private val _connectionState = MutableStateFlow(SdkConnectionState.CLOSED)
-    val connectionState: StateFlow<SdkConnectionState> = _connectionState.asStateFlow()
+    val connectionState: StateFlow<SdkConnectionState> get() = eventAdapter.connectionState
 
     private val _identity = MutableStateFlow<AIMIdentity?>(null)
     val identity: StateFlow<AIMIdentity?> = _identity.asStateFlow()
 
-    private val _signals = MutableSharedFlow<SdkSignal>(extraBufferCapacity = 64)
+    /** 已转换为 Kotlin 类型的统一事件流，供业务层直接 collect。 */
+    val events: SharedFlow<AimSdkEvent> get() = eventAdapter.events
+
+    /** 兼容旧调用方的信号流（新代码应直接使用 events / 各 Listener）。 */
+    private val _signals = MutableSharedFlow<SdkSignal>(extraBufferCapacity = 128)
     val signals: SharedFlow<SdkSignal> = _signals.asSharedFlow()
+
+    init {
+        scope.launch {
+            eventAdapter.events.collect { event ->
+                _signals.emit(event.toSignal())
+            }
+        }
+    }
+
+    fun addConnectionListener(listener: AimConnectionListener) = eventAdapter.addConnectionListener(listener)
+    fun removeConnectionListener(listener: AimConnectionListener) = eventAdapter.removeConnectionListener(listener)
+    fun addMessageListener(listener: AimMessageListener) = eventAdapter.addMessageListener(listener)
+    fun removeMessageListener(listener: AimMessageListener) = eventAdapter.removeMessageListener(listener)
+    fun addConversationListener(listener: AimConversationListener) = eventAdapter.addConversationListener(listener)
+    fun removeConversationListener(listener: AimConversationListener) = eventAdapter.removeConversationListener(listener)
+    fun addFriendshipListener(listener: AimFriendshipListener) = eventAdapter.addFriendshipListener(listener)
+    fun removeFriendshipListener(listener: AimFriendshipListener) = eventAdapter.removeFriendshipListener(listener)
+    fun addGroupListener(listener: AimGroupListener) = eventAdapter.addGroupListener(listener)
+    fun removeGroupListener(listener: AimGroupListener) = eventAdapter.removeGroupListener(listener)
+    fun addUserListener(listener: AimUserListener) = eventAdapter.addUserListener(listener)
+    fun removeUserListener(listener: AimUserListener) = eventAdapter.removeUserListener(listener)
+    fun addRtcListener(listener: AimRtcListener) = eventAdapter.addRtcListener(listener)
+    fun removeRtcListener(listener: AimRtcListener) = eventAdapter.removeRtcListener(listener)
+    fun addLifecycleListener(listener: AimLifecycleListener) = eventAdapter.addLifecycleListener(listener)
+    fun removeLifecycleListener(listener: AimLifecycleListener) = eventAdapter.removeLifecycleListener(listener)
+    fun addBusinessListener(listener: AimBusinessListener) = eventAdapter.addBusinessListener(listener)
+    fun removeBusinessListener(listener: AimBusinessListener) = eventAdapter.removeBusinessListener(listener)
 
     fun currentUserID(): String = loginUserID
     fun currentClientOrNull(): AIMClient? = client
@@ -93,51 +134,63 @@ class AimSdkManager @Inject constructor(
     }.getOrNull()
     suspend fun ensureClient(): AIMClient = clientMutex.withLock {
         client?.let { return@withLock it }
-        synchronized(stateLock) { _connectionState.value = SdkConnectionState.INITIALIZING }
+        eventAdapter.updateConnectionState(SdkConnectionState.INITIALIZING)
         return@withLock try {
-            val cfg = settingsStore.serverConfigOnce()
-            val app = context.applicationContext as Application
-            val config = AIMConfig(
-                apiUrl = cfg.apiUrl,
-                wsUrl = cfg.wsUrl,
-                platformID = 5,
-                systemType = "Android",
-                deviceID = deviceIdProvider.deviceId(),
-                dataDir = storageConfig.dataDir(),
-                logLevel = 3,
-                logToStdout = false,
-                engine = "remote",
-                // Formal HTTPS/WSS: pass bundled root CA to Go Core via tlsCaPem. Local HTTP/WS test does not load it.
-                tlsCaPem = if (cfg.apiUrl.startsWith("https://", true) || cfg.wsUrl.startsWith("wss://", true)) readBundledCaPem() else null,
-            )
-            val created = AIMClient.create(config)
-            val engine = AIMMediaEngine(context.applicationContext)
-            created.setMediaEngine(engine)
-            val lc = AIMLifecycle(app).also { it.install(created) }
-            synchronized(stateLock) {
-                client = created
-                mediaEngine = engine
-                lifecycle = lc
-                _connectionState.value = SdkConnectionState.READY
-            }
-            startEventCollector(created)
-            created
+            // 创建客户端会安装 ProcessLifecycleOwner 观察者，SDK 要求必须在主线程执行；
+            // 自动登录运行在后台调度器上，这里统一切回主线程，避免 "addObserver must be called on the main thread"。
+            withContext(Dispatchers.Main.immediate) { createClient() }
         } catch (t: Throwable) {
-            _connectionState.value = SdkConnectionState.FAILED
-            throw mapError(t)
+            eventAdapter.updateConnectionState(SdkConnectionState.FAILED)
+            throw mapError(t, AimErrorSource.INITIALIZATION)
         }
+    }
+
+    private suspend fun createClient(): AIMClient {
+        val cfg = settingsStore.serverConfigOnce()
+        val app = context.applicationContext as Application
+        val config = AIMConfig(
+            apiUrl = cfg.apiUrl,
+            wsUrl = cfg.wsUrl,
+            platformID = 5,
+            systemType = "Android",
+            deviceID = deviceIdProvider.deviceId(),
+            dataDir = storageConfig.dataDir(),
+            logLevel = 3,
+            logToStdout = false,
+            engine = "remote",
+            // Formal HTTPS/WSS: pass bundled root CA to Go Core via tlsCaPem. Local HTTP/WS test does not load it.
+            tlsCaPem = if (cfg.apiUrl.startsWith("https://", true) || cfg.wsUrl.startsWith("wss://", true)) readBundledCaPem() else null,
+        )
+        val created = AIMClient.create(config)
+        val engine = AIMMediaEngine(context.applicationContext)
+        created.setMediaEngine(engine)
+        val lc = AIMLifecycle(app).also { it.install(created) }
+        synchronized(stateLock) {
+            client = created
+            mediaEngine = engine
+            lifecycle = lc
+        }
+        // 事件采集必须在登录前启动；Go 侧默认桥接也已在 Start 内安装。
+        eventAdapter.attach(created, loginUserID)
+        return created
     }
 
     suspend fun login(userID: String, token: String): AIMIdentity {
         val c = ensureClient()
+        eventAdapter.setAccount(userID)
         return try {
             val id = c.login(userID, token)
             loginUserID = userID
             _identity.value = id
-            _connectionState.value = SdkConnectionState.CONNECTING
+            if (eventAdapter.connectionState.value !in setOf(
+                    SdkConnectionState.CONNECTED, SdkConnectionState.CONNECTING, SdkConnectionState.RECONNECTING,
+                )) {
+                eventAdapter.updateConnectionState(SdkConnectionState.CONNECTING)
+            }
             id
         } catch (t: Throwable) {
-            throw mapError(t)
+            eventAdapter.setAccount("")
+            throw mapError(t, AimErrorSource.AUTH)
         }
     }
 
@@ -150,91 +203,169 @@ class AimSdkManager @Inject constructor(
             runCatching { withTimeout(8_000) { c.close() } }
         }
         try { mediaEngine?.release() } catch (_: Throwable) { }
-        try { mediaEngine?.release() } catch (_: Throwable) { }
-        eventJob?.cancel()
-        eventJob = null
+        eventAdapter.detach()
         synchronized(stateLock) {
             lifecycle?.uninstall()
             lifecycle = null
             mediaEngine = null
             client = null
         }
-        _connectionState.value = SdkConnectionState.CLOSED
+        eventAdapter.updateConnectionState(SdkConnectionState.CLOSED)
     }
 
     suspend fun setToken(token: String, expiresAt: Long = 0) {
         ensureClient().setToken(token, expiresAt)
     }
 
-    /** Direct raw envelope call; needed for methods whose result is a JSON string rather than object. */
-    suspend fun rawCallString(method: String, args: JSONObject = JSONObject()): String {
-        val handle = ensureClient().core.handle
-        return suspendCancellableCoroutine { cont ->
-            try {
-                AimNative.nativeCall(handle, method, args.toString(), AimResultCallback { code, data, err ->
-                    if (code == 0) cont.resume(data ?: "") else cont.resumeWithException(AIMException.parse(err))
-                })
-            } catch (t: Throwable) {
-                cont.resumeWithException(mapError(t))
-            }
-        }
-    }
-
-    suspend fun rawCallJson(method: String, args: JSONObject = JSONObject()): JSONObject =
-        runCatching { JSONObject(rawCallString(method, args)) }.getOrElse { JSONObject() }
-
-    /** Calls a synchronous legacy registry method through im.invoke and returns its JSON object result. */
-    suspend fun invokeSyncJson(method: String, argsJson: String = "[]"): JSONObject =
-        rawCallJson("im.invoke", JSONObject().put("method", method).put("args", argsJson))
-
-    suspend fun invokeSyncString(method: String, argsJson: String = "[]"): String =
-        rawCallString("im.invoke", JSONObject().put("method", method).put("args", argsJson))
-
-    private fun startEventCollector(c: AIMClient) {
-        eventJob?.cancel()
-        eventJob = scope.launch {
-            runCatching {
-                c.events().collect { evt ->
-                    when (evt.type) {
-                        "im.conn.connecting" -> _connectionState.value = SdkConnectionState.CONNECTING
-                        "im.conn.connected" -> _connectionState.value = SdkConnectionState.CONNECTED
-                        "im.conn.failed" -> _connectionState.value = SdkConnectionState.FAILED
-                        "im.conn.kicked_offline" -> _connectionState.value = SdkConnectionState.KICKED
-                        "sdk.logout" -> _connectionState.value = SdkConnectionState.LOGGED_OUT
-                        "sdk.closed" -> _connectionState.value = SdkConnectionState.CLOSED
-                    }
-                    _signals.tryEmit(SdkSignal(evt.type, evt.key, evt.at, evt.payload))
+    fun mapSdkError(
+        t: Throwable,
+        source: AimErrorSource? = null,
+        correlationId: String? = null,
+    ): AimSdkError {
+        val uid = currentUserID()
+        return when (t) {
+            is AimSdkError -> t.copy(
+                userId = t.userId.ifBlank { uid },
+                correlationId = correctionId(correlationId, t.correlationId),
+            )
+            is AIMException -> {
+                val src = source ?: when {
+                    t.code == 1506 || t.code == 1507 || t.kind.contains("token") -> AimErrorSource.TOKEN
+                    t.kind == "network" || t.kind == "timeout" -> AimErrorSource.NETWORK
+                    else -> AimErrorSource.PROTOCOL
                 }
+                AimSdkError(src, t.code, friendlyMessage(t), userId = uid, correlationId = correlationId, cause = t)
             }
+            is com.aim.core.common.AimError -> {
+                val src = source ?: when (t.kind) {
+                    "http", "broker", "upload" -> AimErrorSource.HTTP
+                    "network" -> AimErrorSource.NETWORK
+                    "auth" -> AimErrorSource.AUTH
+                    "decode" -> AimErrorSource.PROTOCOL
+                    "capability_unavailable" -> AimErrorSource.PROTOCOL
+                    else -> null
+                } ?: sourceOfErrorCode(t.code)
+                AimSdkError(
+                    source = src,
+                    code = t.code,
+                    message = t.message,
+                    occurredAt = t.occurredAt,
+                    userId = t.userId.ifBlank { uid },
+                    correlationId = correctionId(correlationId, t.correlationId),
+                    cause = t.cause ?: t,
+                )
+            }
+            is java.util.concurrent.TimeoutException -> AimSdkError(
+                source ?: AimErrorSource.NETWORK, AimError.NETWORK, "操作超时，请检查网络或服务端状态",
+                userId = uid, correlationId = correlationId, cause = t,
+            )
+            is IOException -> AimSdkError(
+                source ?: AimErrorSource.NETWORK, AimError.NETWORK,
+                "网络异常：${t.message ?: "无法连接服务端"}",
+                userId = uid, correlationId = correlationId, cause = t,
+            )
+            else -> AimSdkError(
+                source ?: AimErrorSource.UNKNOWN, 0, t.message ?: "未知错误",
+                userId = uid, correlationId = correlationId, cause = t,
+            )
         }
     }
 
-    fun mapError(t: Throwable): com.aim.core.common.AimError = when (t) {
+    private fun correctionId(primary: String?, fallback: String?): String? =
+        primary?.takeIf { it.isNotBlank() } ?: fallback?.takeIf { it.isNotBlank() }
+
+    private fun sourceOfErrorCode(code: Int): AimErrorSource = when (code) {
+        AimError.NETWORK -> AimErrorSource.NETWORK
+        AimError.AUTH, 1001, 1002 -> AimErrorSource.AUTH
+        1506, 1507 -> AimErrorSource.TOKEN
+        9003 -> AimErrorSource.PROTOCOL
+        else -> AimErrorSource.UNKNOWN
+    }
+
+    fun mapError(
+        t: Throwable,
+        source: AimErrorSource? = null,
+        correlationId: String? = null,
+    ): com.aim.core.common.AimError = when (t) {
+        is com.aim.core.common.AimError -> t
+        is AimSdkError -> t.toAimError()
         is AIMException -> com.aim.core.common.AimError(
             code = t.code,
             message = friendlyMessage(t),
             kind = t.kind,
             retryable = t.retryable,
+            source = (source ?: if (t.code == 1506 || t.code == 1507) AimErrorSource.TOKEN else AimErrorSource.PROTOCOL).name.lowercase(),
+            userId = currentUserID(),
+            correlationId = correlationId,
+            cause = t,
         )
-        is java.util.concurrent.TimeoutException -> com.aim.core.common.AimError(
-            com.aim.core.common.AimError.NETWORK, "操作超时，请检查网络或服务端状态", "timeout", true,
-        )
-        is IOException -> com.aim.core.common.AimError(
-            com.aim.core.common.AimError.NETWORK, "网络异常：${t.message ?: "无法连接服务端"}", "network", true,
-        )
-        is com.aim.core.common.AimError -> t
-        else -> com.aim.core.common.AimError(0, t.message ?: "未知错误", "internal", false)
+        else -> {
+            val sdkErr = mapSdkError(t, source, correlationId)
+            sdkErr.toAimError()
+        }
     }
 
     private fun friendlyMessage(e: AIMException): String = when (e.code) {
         1506 -> "账号已在其他设备重新登录"
         1507 -> "登录态已失效，请重新登录"
         10003 -> "连接服务端超时，请检查网络与服务地址"
+        1004 -> "目标用户或会话不存在，请确认对方账号已注册"
+        1405 -> "对方尚未添加你为好友，请先发送好友申请并通过后再发送消息"
         1406 -> "消息被拒收（陌生人消息策略或黑名单）"
+        1801 -> "通话不存在或已结束"
+        1802 -> "通话状态已变化，请稍后重试"
+        1803 -> "无权操作该通话"
+        1804 -> "当前已有进行中的通话，请先结束原通话后再试"
+        1805 -> "通话已结束"
+        1806 -> "当前服务端未开启通话功能"
+        1807 -> "通话参数有误，请稍后重试"
+        1808 -> "当前设备未获准接入该通话"
         1810 -> "群通话人数已达上限"
+        1404 -> "消息已撤回"
         4003 -> "尚未登录"
         4002 -> "SDK 尚未初始化"
         4005 -> "当前 SDK 未实现该接口"
-        else -> e.message.ifBlank { "AIM 错误 ${e.code}" }
+        else -> when {
+            e.message.contains("revoke window exceeded", ignoreCase = true) ->
+                "已超过 2 分钟，无法撤回"
+            e.message.contains("only send success message can be revoked", ignoreCase = true) ->
+                "仅已发送成功的消息可以撤回"
+            e.message.contains("only send by yourself message can be revoked", ignoreCase = true) ->
+                "只能撤回自己发送的消息"
+            e.message.contains("only group admin can revoke message", ignoreCase = true) ->
+                "仅群管理员可撤回该消息"
+            e.message.contains("seq is still 0", ignoreCase = true) ->
+                "消息尚未同步完成，请稍后重试"
+            e.message.contains("already revoke", ignoreCase = true) ||
+                e.message.contains("alreadyrevoke", ignoreCase = true) ||
+                e.message.contains("1404") ->
+                "消息已撤回"
+            e.message.contains("illegal call state transition", ignoreCase = true) ->
+                "当前通话状态已变化，请稍后重试"
+            e.message.contains("already in an active call", ignoreCase = true) ->
+                "当前已有进行中的通话，请先结束原通话后再试"
+            e.message.contains("no active call", ignoreCase = true) ->
+                "当前没有进行中的通话"
+            e.message.contains("device is not authorized", ignoreCase = true) ->
+                "当前设备未获准接入该通话"
+            else -> e.message.ifBlank { "AIM 错误 ${e.code}" }
+        }
     }
+}
+
+private fun AimSdkEvent.toSignal(): SdkSignal = when (this) {
+    is AimSdkEvent.MessageReceived -> SdkSignal(type, message.groupID.ifBlank { message.recvID }, receivedAt, null)
+    is AimSdkEvent.MessageAction -> SdkSignal(type, readReceipt?.conversationID ?: revoked?.conversationID ?: deleted?.conversationID ?: message?.clientMsgID.orEmpty(), receivedAt, null)
+    is AimSdkEvent.MessageSendStart -> SdkSignal(type, clientMsgID, receivedAt, null)
+    is AimSdkEvent.MessageSendProgress -> SdkSignal(type, clientMsgID, receivedAt, null)
+    is AimSdkEvent.MessageSendSuccess -> SdkSignal(type, clientMsgID, receivedAt, null)
+    is AimSdkEvent.MessageSendFailed -> SdkSignal(type, clientMsgID, receivedAt, null)
+    is AimSdkEvent.Conversation -> SdkSignal(type, conversationIDs.firstOrNull().orEmpty(), receivedAt, null)
+    is AimSdkEvent.Friendship -> SdkSignal(type, data.userID, receivedAt, null)
+    is AimSdkEvent.Group -> SdkSignal(type, groupID, receivedAt, null)
+    is AimSdkEvent.User -> SdkSignal(type, userID, receivedAt, null)
+    is AimSdkEvent.Rtc -> SdkSignal(type, callID, receivedAt, null)
+    is AimSdkEvent.BusinessMessage -> SdkSignal(type, "", receivedAt, null)
+    is AimSdkEvent.Connection -> SdkSignal(type, "", receivedAt, null)
+    is AimSdkEvent.Lifecycle -> SdkSignal(type, accountID, receivedAt, null)
 }

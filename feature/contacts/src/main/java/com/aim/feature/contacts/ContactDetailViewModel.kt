@@ -4,14 +4,19 @@ import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.aim.core.model.AimUser
+import com.aim.core.model.ConversationIds
 import com.aim.core.model.Friend
-import com.aim.core.sdk.AimHttpApi
+import com.aim.core.common.AimError
 import com.aim.core.sdk.AimSdkManager
 import com.aim.core.sdk.ContactRepository
+import com.aim.core.sdk.ConversationRepository
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import javax.inject.Inject
 
@@ -23,29 +28,44 @@ data class ContactDetailUiState(
     val error: String? = null,
     val notice: String? = null,
     val busy: Boolean = false,
+    val muted: Boolean = false,
+    val pinned: Boolean = false,
 )
 
 @HiltViewModel
 class ContactDetailViewModel @Inject constructor(
     savedStateHandle: SavedStateHandle,
-    private val api: AimHttpApi,
     private val sdk: AimSdkManager,
     private val contactsRepo: ContactRepository,
+    private val conversationRepo: ConversationRepository,
 ) : ViewModel() {
     private val userID: String = savedStateHandle.get<String>("userID").orEmpty()
     private val _state = MutableStateFlow(ContactDetailUiState())
-    val state: StateFlow<ContactDetailUiState> = _state.asStateFlow()
+    private val mutedFlow = conversationRepo.state.map { st ->
+        st.items.firstOrNull { it.conversationID == conversationID() }?.muted ?: false
+    }
+    private val pinnedFlow = conversationRepo.state.map { st ->
+        st.items.firstOrNull { it.conversationID == conversationID() }?.isPinned ?: false
+    }
+    val state: StateFlow<ContactDetailUiState> = combine(_state, mutedFlow, pinnedFlow) { st, muted, pinned ->
+        st.copy(muted = muted, pinned = pinned)
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), ContactDetailUiState())
 
-    init { refresh() }
+    init {
+        refresh()
+        viewModelScope.launch { runCatching { conversationRepo.refresh() } }
+    }
 
     fun refresh() {
         viewModelScope.launch {
             _state.value = _state.value.copy(loading = true, error = null)
             runCatching {
-                val users = api.getUsersInfo(listOf(userID))
+                val profile = sdk.ensureClient().user.usersInfo(listOf(userID)).firstOrNull { it.userID == userID }
+                    ?: throw AimError(1002, "用户 $userID 不存在或已注销")
+                val user = AimUser(profile.userID, profile.nickname, profile.faceURL, profile.createTime)
                 contactsRepo.refresh()
                 val contactState = contactsRepo.state.value
-                Pair(users.firstOrNull() ?: AimUser(userID, userID), contactState)
+                Pair(user, contactState)
             }.onSuccess { (user, contactState) ->
                 _state.value = _state.value.copy(
                     loading = false,
@@ -111,7 +131,34 @@ class ContactDetailViewModel @Inject constructor(
         }
     }
 
+    fun setMuted(muted: Boolean) {
+        viewModelScope.launch {
+            _state.value = _state.value.copy(notice = null, error = null)
+            runCatching { conversationRepo.setMuted(conversationID(), muted) }
+                .onSuccess { _state.value = _state.value.copy(notice = if (muted) "已开启消息免打扰" else "已关闭消息免打扰") }
+                .onFailure { _state.value = _state.value.copy(error = "设置免打扰失败：${sdk.mapError(it).message}") }
+        }
+    }
+
+    fun setPinned(pinned: Boolean) {
+        viewModelScope.launch {
+            _state.value = _state.value.copy(notice = null, error = null)
+            runCatching { conversationRepo.setPinned(conversationID(), pinned) }
+                .onSuccess { _state.value = _state.value.copy(notice = if (pinned) "已置顶会话" else "已取消置顶") }
+                .onFailure { _state.value = _state.value.copy(error = "设置置顶失败：${sdk.mapError(it).message}") }
+        }
+    }
+
+    fun clearHistory() {
+        viewModelScope.launch {
+            _state.value = _state.value.copy(notice = null, error = null)
+            runCatching { conversationRepo.clearHistory(conversationID()) }
+                .onSuccess { _state.value = _state.value.copy(notice = "已清空本机聊天记录") }
+                .onFailure { _state.value = _state.value.copy(error = "清空失败：${sdk.mapError(it).message}") }
+        }
+    }
+
     fun clearMessage() { _state.value = _state.value.copy(notice = null, error = null) }
     fun userID(): String = userID
-    fun conversationID(): String = com.aim.core.model.ConversationIds.direct(sdk.currentUserID(), userID)
+    fun conversationID(): String = ConversationIds.direct(sdk.currentUserID(), userID)
 }

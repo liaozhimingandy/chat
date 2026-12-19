@@ -16,3 +16,16 @@ aim-sdk-android-aar.zip
 hs_err_pid*.log
 replay_pid*.log
 java_pid*.hprof
+
+# 本地构建日志、模拟器输出与临时凭证，只留在工作区
+build*.log
+*.exit
+emu*.log
+sdk-*.log
+*.token.*
+deviceshots/
+shots/
+
+# 本地构建出的安装包/产物，不纳入仓库（走 CI artifact）
+*.apk
+*.aab

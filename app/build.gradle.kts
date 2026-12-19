@@ -7,10 +7,10 @@ plugins {
 }
 
 android {
-    namespace = "com.aim.android"
+    namespace = "com.alsoapp.im"
     compileSdk = 36
     defaultConfig {
-        applicationId = "com.aim.android"
+        applicationId = "com.alsoapp.im"
         minSdk = 24
         targetSdk = 34
         versionCode = (rootProject.extra["aimVersionCode"] as Int)
@@ -20,6 +20,9 @@ android {
         buildConfigField("String", "AIM_DEFAULT_API", "\"https://api-im.alsoapp.com\"")
         buildConfigField("String", "AIM_DEFAULT_WS", "\"wss://api-ws.alsoapp.com\"")
         buildConfigField("String", "AIM_DEFAULT_BROKER", "\"https://api-im.alsoapp.com\"")
+        // 生产包默认禁止用户在端内修改服务地址；仅调试（测试）包放开。
+        buildConfigField("boolean", "AIM_ALLOW_ENDPOINT_EDIT", "false")
+        buildConfigField("String", "AIM_ENV_LABEL", "\"正式环境\"")
         ndk {
             // AIM AAR ships arm64-v8a / armeabi-v7a / x86_64 only; x86 WebRTC lib from LiveKit is unused.
             abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64")
@@ -32,6 +35,9 @@ android {
             buildConfigField("String", "AIM_DEFAULT_API", "\"http://192.168.0.105:10002\"")
             buildConfigField("String", "AIM_DEFAULT_WS", "\"ws://192.168.0.105:10001\"")
             buildConfigField("String", "AIM_DEFAULT_BROKER", "\"http://192.168.0.105:10002\"")
+            // 测试包允许在端内切换服务地址，便于联调。
+            buildConfigField("boolean", "AIM_ALLOW_ENDPOINT_EDIT", "true")
+            buildConfigField("String", "AIM_ENV_LABEL", "\"测试环境\"")
         }
         release {
             isMinifyEnabled = true
@@ -83,6 +89,7 @@ dependencies {
     implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.8.3")
     implementation("androidx.hilt:hilt-navigation-compose:1.2.0")
     implementation("com.google.android.material:material:1.12.0")
+    implementation("com.google.zxing:core:3.5.3")
     implementation("io.coil-kt:coil-compose:2.7.0")
     implementation("androidx.core:core-ktx:1.13.1")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.8.1")

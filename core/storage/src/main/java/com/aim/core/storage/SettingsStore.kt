@@ -8,6 +8,8 @@ import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.aim.core.model.CallHistoryEntry
+import com.aim.core.model.OutboxCodec
+import com.aim.core.model.OutboxEntry
 import com.aim.core.model.ServerConfig
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.flow.Flow
@@ -21,7 +23,6 @@ import javax.inject.Singleton
 
 private val Context.aimDataStore: DataStore<Preferences> by preferencesDataStore(name = "aim_settings")
 
-data class ConversationPrefs(val isPinned: Boolean = false, val recvMsgOpt: Int = 0)
 data class CardPrefs(val isPinned: Boolean = false)
 
 @Singleton
@@ -40,6 +41,8 @@ class SettingsStore @Inject constructor(
     val themeMode: Flow<String> = store.data.map { it[KEY_THEME] ?: "system" }
     val notificationsEnabled: Flow<Boolean> = store.data.map { it[KEY_NOTIFY] ?: true }
     val dndEnabled: Flow<Boolean> = store.data.map { it[KEY_DND] ?: false }
+    val messageSoundEnabled: Flow<Boolean> = store.data.map { it[KEY_MESSAGE_SOUND] ?: true }
+    val notificationPreviewEnabled: Flow<Boolean> = store.data.map { it[KEY_NOTIFY_PREVIEW] ?: true }
 
     val discoveryOrder: Flow<List<String>> = store.data.map { p ->
         val saved = p[KEY_DISCOVERY_ORDER]?.split(",")?.filter { it.isNotBlank() }.orEmpty()
@@ -66,36 +69,8 @@ class SettingsStore @Inject constructor(
     suspend fun setThemeMode(mode: String) { store.edit { it[KEY_THEME] = mode } }
     suspend fun setNotificationsEnabled(enabled: Boolean) { store.edit { it[KEY_NOTIFY] = enabled } }
     suspend fun setDndEnabled(enabled: Boolean) { store.edit { it[KEY_DND] = enabled } }
-
-    fun drafts(userID: String): Flow<Map<String, String>> = store.data.map { p ->
-        parseStringMap(p[draftsKey(userID)] ?: "{}")
-    }
-
-    suspend fun saveDraft(userID: String, conversationID: String, text: String) {
-        store.edit { p ->
-            val map = parseStringMap(p[draftsKey(userID)] ?: "{}").toMutableMap()
-            if (text.isBlank()) map.remove(conversationID) else map[conversationID] = text
-            val obj = JSONObject()
-            map.forEach { (k, v) -> obj.put(k, v) }
-            p[draftsKey(userID)] = obj.toString()
-        }
-    }
-
-    fun conversationPrefs(userID: String): Flow<Map<String, ConversationPrefs>> = store.data.map { p ->
-        parseConversationPrefs(p[convPrefsKey(userID)] ?: "{}")
-    }
-
-    suspend fun updateConversationPrefs(userID: String, conversationID: String, update: (ConversationPrefs) -> ConversationPrefs) {
-        store.edit { p ->
-            val key = convPrefsKey(userID)
-            val obj = runCatching { JSONObject(p[key] ?: "{}") }.getOrElse { JSONObject() }
-            val old = obj.optJSONObject(conversationID)
-            val oldPrefs = ConversationPrefs(old?.optBoolean("isPinned") ?: false, old?.optInt("recvMsgOpt") ?: 0)
-            val next = update(oldPrefs)
-            obj.put(conversationID, JSONObject().put("isPinned", next.isPinned).put("recvMsgOpt", next.recvMsgOpt))
-            p[key] = obj.toString()
-        }
-    }
+    suspend fun setMessageSoundEnabled(enabled: Boolean) { store.edit { it[KEY_MESSAGE_SOUND] = enabled } }
+    suspend fun setNotificationPreviewEnabled(enabled: Boolean) { store.edit { it[KEY_NOTIFY_PREVIEW] = enabled } }
 
     fun cardPrefs(userID: String): Flow<CardPrefs> = store.data.map { p ->
         runCatching { JSONObject(p[cardKey(userID)] ?: "{}") }.getOrDefault(JSONObject()).let {
@@ -148,6 +123,61 @@ class SettingsStore @Inject constructor(
         }
     }
 
+    suspend fun removeCallHistoryEntry(userID: String, callID: String) {
+        store.edit { p ->
+            val key = callKey(userID)
+            val list = runCatching { JSONArray(p[key] ?: "[]") }.getOrElse { JSONArray() }
+            val next = JSONArray()
+            for (i in 0 until list.length()) {
+                val o = list.optJSONObject(i) ?: continue
+                if (o.optString("callID") != callID) next.put(o)
+            }
+            p[key] = next.toString()
+        }
+    }
+
+    suspend fun clearCallHistory(userID: String) {
+        store.edit { p -> p.remove(callKey(userID)) }
+    }
+
+    /** Locally queued outgoing messages for one account + conversation. */
+    fun outbox(userID: String, conversationID: String): Flow<List<OutboxEntry>> = store.data.map { p ->
+        OutboxCodec.decode(p[outboxKey(userID, conversationID)] ?: "[]")
+    }
+
+    suspend fun outboxOnce(userID: String, conversationID: String): List<OutboxEntry> {
+        val key = outboxKey(userID, conversationID)
+        return OutboxCodec.decode(store.data.first()[key] ?: "[]")
+    }
+
+    suspend fun upsertOutboxEntry(userID: String, entry: OutboxEntry) {
+        if (userID.isBlank() || entry.conversationID.isBlank() || entry.localID.isBlank()) return
+        store.edit { p ->
+            val key = outboxKey(userID, entry.conversationID)
+            val current = OutboxCodec.decode(p[key] ?: "[]")
+            val next = (current.filterNot { it.localID == entry.localID } + entry)
+                .sortedBy { it.sendTime }
+                .takeLast(100)
+            p[key] = OutboxCodec.encode(next)
+        }
+    }
+
+    suspend fun removeOutboxEntry(userID: String, conversationID: String, localID: String) {
+        if (userID.isBlank() || conversationID.isBlank() || localID.isBlank()) return
+        store.edit { p ->
+            val key = outboxKey(userID, conversationID)
+            val current = OutboxCodec.decode(p[key] ?: "[]")
+            if (current.none { it.localID == localID }) return@edit
+            val next = current.filterNot { it.localID == localID }
+            if (next.isEmpty()) p.remove(key) else p[key] = OutboxCodec.encode(next)
+        }
+    }
+
+    suspend fun clearOutbox(userID: String, conversationID: String) {
+        if (userID.isBlank() || conversationID.isBlank()) return
+        store.edit { p -> p.remove(outboxKey(userID, conversationID)) }
+    }
+
     private fun entryToJson(e: CallHistoryEntry): JSONObject = JSONObject()
         .put("callID", e.callID).put("peerID", e.peerID).put("peerName", e.peerName)
         .put("groupID", e.groupID).put("groupName", e.groupName).put("video", e.video)
@@ -155,28 +185,13 @@ class SettingsStore @Inject constructor(
         .put("startedAt", e.startedAt).put("endedAt", e.endedAt)
         .put("durationSeconds", e.durationSeconds).put("endReason", e.endReason)
 
-    private fun parseStringMap(raw: String): Map<String, String> =
-        runCatching { JSONObject(raw).keys().asSequence().associateWith { JSONObject(raw).optString(it) } }.getOrDefault(emptyMap())
-
-    private fun parseConversationPrefs(raw: String): Map<String, ConversationPrefs> {
-        val obj = runCatching { JSONObject(raw) }.getOrNull() ?: return emptyMap()
-        val result = mutableMapOf<String, ConversationPrefs>()
-        val it = obj.keys()
-        while (it.hasNext()) {
-            val key = it.next()
-            val o = obj.optJSONObject(key) ?: continue
-            result[key] = ConversationPrefs(o.optBoolean("isPinned"), o.optInt("recvMsgOpt"))
-        }
-        return result
-    }
-
     private fun hash(s: String): String = MessageDigest.getInstance("SHA-256").digest(s.toByteArray())
         .joinToString("") { "%02x".format(it) }.take(16)
 
-    private fun draftsKey(userID: String) = stringPreferencesKey("drafts_${hash(userID)}")
-    private fun convPrefsKey(userID: String) = stringPreferencesKey("conv_prefs_${hash(userID)}")
     private fun cardKey(userID: String) = stringPreferencesKey("card_${hash(userID)}")
     private fun callKey(userID: String) = stringPreferencesKey("calls_${hash(userID)}")
+    private fun outboxKey(userID: String, conversationID: String) =
+        stringPreferencesKey("outbox_${hash(userID)}_${hash(conversationID)}")
 
     companion object {
         val DEFAULT_API: String = if (BuildConfig.DEBUG) "http://192.168.0.105:10002" else "https://api-im.alsoapp.com"
@@ -188,6 +203,8 @@ class SettingsStore @Inject constructor(
         private val KEY_THEME = stringPreferencesKey("theme_mode")
         private val KEY_NOTIFY = booleanPreferencesKey("notifications_enabled")
         private val KEY_DND = booleanPreferencesKey("dnd_enabled")
+        private val KEY_MESSAGE_SOUND = booleanPreferencesKey("message_sound_enabled")
+        private val KEY_NOTIFY_PREVIEW = booleanPreferencesKey("notification_preview_enabled")
         private val KEY_DISCOVERY_ORDER = stringPreferencesKey("discovery_order")
         private val KEY_DISCOVERY_HIDDEN = stringPreferencesKey("discovery_hidden")
         val DEFAULT_DISCOVERY_ORDER = listOf("calls", "miniapps", "moments", "circles", "services", "explore")

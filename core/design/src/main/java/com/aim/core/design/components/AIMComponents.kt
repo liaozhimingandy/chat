@@ -9,7 +9,9 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -22,6 +24,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.Groups
 import androidx.compose.material.icons.rounded.Inbox
@@ -88,25 +91,28 @@ fun AimAvatar(
     badge: (@Composable BoxScope.() -> Unit)? = null,
 ) {
     Box(modifier = modifier.size(size), contentAlignment = Alignment.Center) {
+        val rawUrl = url?.trim().orEmpty()
+        val imageModel = if (rawUrl.isBlank()) "" else {
+            com.aim.core.common.MediaUrl.resolve(rawUrl, com.aim.core.common.AimRuntimeConfig.mediaBaseUrl)
+        }
         Surface(
             modifier = Modifier.fillMaxSize().clip(shape),
             shape = shape,
             color = avatarColor(name),
         ) {
-            if (!url.isNullOrBlank()) {
-                AsyncImage(
-                    model = url,
-                    contentDescription = name,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize(),
+            Box(contentAlignment = Alignment.Center) {
+                Text(
+                    text = initials(name),
+                    color = Color.White,
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = (size.value * 0.36f).sp,
                 )
-            } else {
-                Box(contentAlignment = Alignment.Center) {
-                    Text(
-                        text = initials(name),
-                        color = Color.White,
-                        fontWeight = FontWeight.SemiBold,
-                        fontSize = (size.value * 0.36f).sp,
+                if (imageModel.isNotBlank()) {
+                    AsyncImage(
+                        model = imageModel,
+                        contentDescription = name,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize(),
                     )
                 }
             }
@@ -290,18 +296,75 @@ fun AimTopBar(
     )
 }
 
+/**
+ * Centered header used by the three home tabs (消息 / 通讯录 / 发现), matching WeChat:
+ * the title sits in the exact horizontal center of the screen, actions live on the right,
+ * and an optional back button on the left for sub pages.
+ */
+@Composable
+fun AimCenteredTopBar(
+    title: String,
+    subtitle: String? = null,
+    onBack: (() -> Unit)? = null,
+    actions: @Composable RowScope.() -> Unit = {},
+) {
+    Box(modifier = Modifier.fillMaxWidth().height(52.dp)) {
+        Column(
+            modifier = Modifier.align(Alignment.Center),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            Text(
+                title,
+                style = MaterialTheme.typography.titleLarge,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            if (!subtitle.isNullOrBlank()) {
+                Text(
+                    subtitle,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+        if (onBack != null) {
+            IconButton(onClick = onBack, modifier = Modifier.align(Alignment.CenterStart)) {
+                Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "返回")
+            }
+        }
+        Row(
+            modifier = Modifier.align(Alignment.CenterEnd).padding(end = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            content = actions,
+        )
+    }
+}
+
+/** Circular unread badge: fixed-size circle, counts above 99 collapse to "99+". */
 @Composable
 fun AimBadge(count: Int, muted: Boolean = false, modifier: Modifier = Modifier) {
     if (count <= 0) return
     val bg = if (muted) MaterialTheme.colorScheme.outline else AimColor.Danger
+    val label = if (count > 99) "99+" else count.toString()
     Box(
         modifier = modifier
-            .clip(RoundedCornerShape(999.dp))
-            .background(bg)
-            .padding(horizontal = 6.dp, vertical = 1.dp),
+            .size(18.dp)
+            .clip(CircleShape)
+            .background(bg),
         contentAlignment = Alignment.Center,
     ) {
-        Text(if (count > 99) "99+" else count.toString(), color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+        Text(
+            label,
+            color = Color.White,
+            fontSize = if (label.length > 2) 8.sp else 9.5.sp,
+            lineHeight = if (label.length > 2) 9.sp else 11.sp,
+            fontWeight = FontWeight.Bold,
+            maxLines = 1,
+            softWrap = false,
+        )
     }
 }
 
@@ -416,6 +479,122 @@ fun AimSectionCard(
     }
 }
 
+/** 设置分组中的一个条目：图标 + 标题 +（可选）右侧值，点击进入下一级。 */
+data class AimSettingItem(
+    val icon: ImageVector,
+    val title: String,
+    val value: String? = null,
+    val valueColor: Color? = null,
+    val onClick: (() -> Unit)? = null,
+    val trailing: (@Composable () -> Unit)? = null,
+)
+
+/**
+ * iOS / 微信风格的分组设置列表：分组标题在卡片外部，卡片内条目之间使用内缩分割线，
+ * 条目只保留图标与标题，右侧为可选值或箭头，不再堆叠说明性副标题。
+ */
+@Composable
+fun AimSettingsGroup(
+    items: List<AimSettingItem>,
+    modifier: Modifier = Modifier,
+    title: String? = null,
+    footer: String? = null,
+) {
+    Column(modifier.fillMaxWidth()) {
+        if (!title.isNullOrBlank()) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.9f),
+                modifier = Modifier.padding(start = 16.dp, bottom = 6.dp),
+            )
+        }
+        Surface(
+            modifier = Modifier.fillMaxWidth(),
+            shape = AimShapes.lg,
+            color = MaterialTheme.colorScheme.surface,
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)),
+        ) {
+            Column {
+                items.forEachIndexed { index, item ->
+                    AimSettingRowContent(item)
+                    if (index != items.lastIndex) {
+                        Box(
+                            Modifier
+                                .padding(start = 58.dp, end = 16.dp)
+                                .fillMaxWidth()
+                                .height(0.8.dp)
+                                .background(MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)),
+                        )
+                    }
+                }
+            }
+        }
+        if (!footer.isNullOrBlank()) {
+            Text(
+                text = footer,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 6.dp),
+            )
+        }
+    }
+}
+
+@Composable
+private fun AimSettingRowContent(item: AimSettingItem) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .then(
+                if (item.onClick != null) {
+                    Modifier.clickable(onClick = item.onClick)
+                } else {
+                    Modifier
+                },
+            )
+            .padding(horizontal = 16.dp, vertical = 13.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(
+            Modifier.size(30.dp).clip(AimShapes.sm).background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.85f)),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(item.icon, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(17.dp))
+        }
+        Spacer(Modifier.width(12.dp))
+        Text(
+            item.title,
+            style = MaterialTheme.typography.bodyLarge,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f, fill = false),
+        )
+        Spacer(Modifier.width(8.dp))
+        if (item.value != null) {
+            Text(
+                item.value,
+                style = MaterialTheme.typography.bodyMedium,
+                color = item.valueColor ?: MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f, fill = false),
+                textAlign = androidx.compose.ui.text.style.TextAlign.End,
+            )
+        }
+        if (item.trailing != null) {
+            item.trailing.invoke()
+        } else if (item.onClick != null) {
+            Icon(
+                Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f),
+                modifier = Modifier.size(20.dp),
+            )
+        }
+    }
+}
+
 @Composable
 fun AimSettingsRow(
     icon: ImageVector,
@@ -457,7 +636,11 @@ fun AimMessageBubble(
     senderName: String? = null,
     showAvatar: Boolean = true,
     footer: String = "",
+    footerContent: (@Composable () -> Unit)? = null,
     onLongClick: (() -> Unit)? = null,
+    onAvatarClick: (() -> Unit)? = null,
+    /** 图片/视频等自带圆角的内容使用裸内容模式：不加气泡底色与内边距，避免图片四周出现气泡色空隙。 */
+    bareContent: Boolean = false,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     Row(
@@ -465,26 +648,49 @@ fun AimMessageBubble(
         horizontalArrangement = if (isMine) Arrangement.End else Arrangement.Start,
         verticalAlignment = Alignment.Top,
     ) {
-        if (!isMine && showAvatar) AimAvatar(avatarName, avatarUrl, size = 36.dp)
+        if (!isMine && showAvatar) {
+            Box(if (onAvatarClick != null) Modifier.clip(androidx.compose.foundation.shape.CircleShape).clickable(onClick = onAvatarClick) else Modifier) {
+                AimAvatar(avatarName, avatarUrl, size = 36.dp)
+            }
+        }
         if (!isMine && showAvatar) Spacer(Modifier.width(8.dp))
         Column(horizontalAlignment = if (isMine) Alignment.End else Alignment.Start, modifier = Modifier.widthIn(max = 292.dp)) {
             if (!isMine && !senderName.isNullOrBlank()) {
                 Text(senderName, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp))
             }
             Surface(
-                shape = if (isMine) AimShapes.bubbleMine else AimShapes.bubbleOther,
-                color = if (isMine) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surface,
-                border = if (isMine) null else BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)),
+                shape = when {
+                    bareContent -> AimShapes.sm
+                    isMine -> AimShapes.bubbleMine
+                    else -> AimShapes.bubbleOther
+                },
+                color = when {
+                    bareContent -> Color.Transparent
+                    isMine -> MaterialTheme.colorScheme.primary
+                    else -> MaterialTheme.colorScheme.surface
+                },
+                border = if (isMine || bareContent) null else BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)),
                 modifier = Modifier.combinedClickable(onClick = {}, onLongClick = onLongClick),
             ) {
-                Column(Modifier.padding(horizontal = 12.dp, vertical = 9.dp), content = content)
+                Column(
+                    Modifier.padding(
+                        if (bareContent) PaddingValues(0.dp)
+                        else PaddingValues(horizontal = 12.dp, vertical = 9.dp),
+                    ),
+                    content = content,
+                )
             }
             if (footer.isNotBlank()) {
                 Text(footer, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(start = 4.dp, end = 4.dp, top = 3.dp))
             }
+            footerContent?.invoke()
         }
         if (isMine && showAvatar) Spacer(Modifier.width(8.dp))
-        if (isMine && showAvatar) AimAvatar(avatarName, avatarUrl, size = 36.dp)
+        if (isMine && showAvatar) {
+            Box(if (onAvatarClick != null) Modifier.clip(androidx.compose.foundation.shape.CircleShape).clickable(onClick = onAvatarClick) else Modifier) {
+                AimAvatar(avatarName, avatarUrl, size = 36.dp)
+            }
+        }
     }
 }
 

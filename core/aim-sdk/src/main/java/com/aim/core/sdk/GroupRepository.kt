@@ -2,9 +2,18 @@ package com.aim.core.sdk
 
 import com.aim.core.model.GroupInfo
 import com.aim.core.model.GroupMember
+import com.aim.core.sdk.event.AimSdkEvent
+import im.aim.sdk.AIMGroupInfo
+import im.aim.sdk.AIMGroupMember
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.launch
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -23,7 +32,6 @@ data class GroupDetailState(
 
 @Singleton
 class GroupRepository @Inject constructor(
-    private val api: AimHttpApi,
     private val sdk: AimSdkManager,
 ) {
     private val _state = MutableStateFlow(GroupsState())
@@ -31,28 +39,70 @@ class GroupRepository @Inject constructor(
 
     private val _detail = MutableStateFlow(GroupDetailState())
     val detail: StateFlow<GroupDetailState> = _detail.asStateFlow()
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+
+    init {
+        scope.launch {
+            sdk.connectionState.collect { state ->
+                if (state == SdkConnectionState.CLOSED || state == SdkConnectionState.LOGGED_OUT ||
+                    state == SdkConnectionState.KICKED || state == SdkConnectionState.TOKEN_EXPIRED
+                ) {
+                    _state.value = GroupsState()
+                    _detail.value = GroupDetailState()
+                }
+            }
+        }
+        scope.launch {
+            sdk.events.collectLatest { event ->
+                val refresh = when (event) {
+                    is AimSdkEvent.Group -> event.type in setOf(
+                        "im.group.joined_added", "im.group.joined_deleted", "im.group.dismissed",
+                        "im.group.info_changed", "im.group.member_added", "im.group.member_deleted",
+                        "im.group.member_info_changed", "im.group.application_accepted",
+                    )
+                    is AimSdkEvent.Lifecycle -> event.type == "sdk.login"
+                    else -> false
+                }
+                if (refresh) {
+                    delay(150)
+                    refresh()
+                    val detailID = _detail.value.group?.groupID
+                    if (!detailID.isNullOrBlank()) loadDetail(detailID)
+                }
+            }
+        }
+    }
 
     suspend fun refresh() {
         val uid = sdk.currentUserID()
         if (uid.isBlank()) return
         _state.value = _state.value.copy(loading = _state.value.groups.isEmpty(), error = null)
         try {
-            val groups = api.getJoinedGroups(uid).sortedByDescending { it.createTime }
+            val groups = sdk.ensureClient().im.groups()
+                .map { it.toAppModel() }
+                .sortedByDescending { it.createTime }
+            if (sdk.currentUserID() != uid) return
             _state.value = GroupsState(loading = false, error = null, groups = groups)
         } catch (e: Throwable) {
+            if (sdk.currentUserID() != uid) return
             _state.value = _state.value.copy(loading = false, error = sdk.mapError(e).message)
         }
     }
 
     suspend fun loadDetail(groupID: String) {
+        val uid = sdk.currentUserID()
+        if (uid.isBlank()) return
         _detail.value = _detail.value.copy(loading = true, error = null)
         try {
-            val info = api.getGroupsInfo(listOf(groupID)).firstOrNull()
-            val members = api.getGroupMembers(groupID).sortedWith(
-                compareByDescending<GroupMember> { it.roleLevel }.thenBy { it.displayName.uppercase() },
-            )
+            val client = sdk.ensureClient()
+            val info = client.im.groupsInfo(listOf(groupID)).firstOrNull()?.toAppModel()
+            val members = client.im.groupMembers(groupID)
+                .map { it.toAppModel() }
+                .sortedWith(compareByDescending<GroupMember> { it.roleLevel }.thenBy { it.displayName.uppercase() })
+            if (sdk.currentUserID() != uid) return
             _detail.value = GroupDetailState(loading = false, error = null, group = info, members = members)
         } catch (e: Throwable) {
+            if (sdk.currentUserID() != uid) return
             _detail.value = _detail.value.copy(loading = false, error = sdk.mapError(e).message)
         }
     }
@@ -61,13 +111,15 @@ class GroupRepository @Inject constructor(
         val name = groupName.trim()
         if (name.isBlank()) throw com.aim.core.common.AimError(1001, "群名称不能为空")
         val uid = sdk.currentUserID()
-        val created = api.createGroup(uid, name, memberUserIDs.map { it.trim() }.filter { it.isNotBlank() && it != uid }.distinct())
+        val members = memberUserIDs.map { it.trim() }.filter { it.isNotBlank() && it != uid }.distinct()
+        val created = sdk.ensureClient().im.createGroup(name, members)
+        if (created.groupID.isBlank()) throw com.aim.core.common.AimError(0, "SDK 未返回创建后的群信息")
         refresh()
-        created
+        created.toAppModel()
     }
 
     suspend fun updateGroup(groupID: String, name: String? = null, faceURL: String? = null, introduction: String? = null, notification: String? = null): Result<Unit> = runCatching {
-        api.setGroupInfo(groupID, name, faceURL, introduction, notification)
+        sdk.ensureClient().im.updateGroup(groupID, name, faceURL, introduction, notification)
         refresh()
         loadDetail(groupID)
     }
@@ -75,34 +127,57 @@ class GroupRepository @Inject constructor(
     suspend fun invite(groupID: String, userIDs: List<String>, reason: String = ""): Result<Unit> = runCatching {
         val cleaned = userIDs.map { it.trim() }.filter { it.isNotBlank() }.distinct()
         if (cleaned.isEmpty()) throw com.aim.core.common.AimError(1001, "请输入要邀请的用户 ID")
-        api.inviteGroupMembers(groupID, cleaned, reason.trim())
+        sdk.ensureClient().im.inviteGroupMembers(groupID, cleaned, reason.trim())
         loadDetail(groupID)
     }
 
     suspend fun kick(groupID: String, userID: String): Result<Unit> = runCatching {
-        api.kickGroupMember(groupID, userID)
+        sdk.ensureClient().im.kickGroupMember(groupID, userID)
         loadDetail(groupID)
     }
 
     suspend fun quit(groupID: String): Result<Unit> = runCatching {
-        api.quitGroup(groupID, sdk.currentUserID())
+        sdk.ensureClient().im.quitGroup(groupID)
         refresh()
     }
 
     suspend fun dismiss(groupID: String): Result<Unit> = runCatching {
-        api.dismissGroup(groupID)
+        sdk.ensureClient().im.dismissGroup(groupID)
         refresh()
     }
 
     suspend fun setRole(groupID: String, userID: String, admin: Boolean): Result<Unit> = runCatching {
-        api.setGroupMemberRole(groupID, userID, if (admin) 60 else 20)
+        sdk.ensureClient().im.setGroupMemberRole(groupID, userID, if (admin) 60 else 20)
         loadDetail(groupID)
     }
 
     suspend fun transferOwner(groupID: String, oldOwnerUserID: String, newOwnerUserID: String): Result<Unit> = runCatching {
         if (oldOwnerUserID == newOwnerUserID) throw com.aim.core.common.AimError(1001, "新群主不能是当前群主")
-        api.transferGroupOwner(groupID, oldOwnerUserID, newOwnerUserID)
+        sdk.ensureClient().im.transferGroupOwner(groupID, newOwnerUserID)
         refresh()
         loadDetail(groupID)
     }
 }
+
+private fun AIMGroupInfo.toAppModel(): GroupInfo = GroupInfo(
+    groupID = groupID,
+    groupName = groupName,
+    faceURL = faceURL,
+    ownerUserID = ownerUserID,
+    memberCount = memberCount,
+    introduction = introduction,
+    notification = notification,
+    createTime = createTime,
+    groupType = groupType,
+    status = status,
+)
+
+private fun AIMGroupMember.toAppModel(): GroupMember = GroupMember(
+    groupID = groupID,
+    userID = userID,
+    nickname = nickname,
+    faceURL = faceURL,
+    roleLevel = roleLevel,
+    joinTime = joinTime,
+    muteEndTime = muteEndTime,
+)

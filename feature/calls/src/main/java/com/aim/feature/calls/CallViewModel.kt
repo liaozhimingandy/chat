@@ -16,7 +16,9 @@ class CallViewModel @Inject constructor(
     val state: StateFlow<CallsState> = repo.state
 
     private fun launchOp(block: suspend () -> Result<Unit>) {
-        viewModelScope.launch { block().onFailure { } }
+        viewModelScope.launch {
+            block().onFailure { e -> repo.setError(e.message ?: "通话操作失败") }
+        }
     }
 
     fun startSingle(peerID: String, video: Boolean) = launchOp { repo.startSingle(peerID, video) }
@@ -37,5 +39,11 @@ class CallViewModel @Inject constructor(
     fun toggleSpeaker(enabled: Boolean) = launchOp { repo.toggleSpeaker(enabled) }
     fun switchCamera() = launchOp { repo.switchCamera() }
     fun refreshParticipants() { viewModelScope.launch { repo.refreshParticipants() } }
+    fun deleteHistory(callID: String) {
+        viewModelScope.launch { runCatching { repo.deleteHistoryEntry(callID) }.onFailure { repo.setError(it.message ?: "删除通话记录失败") } }
+    }
+    fun clearHistory() {
+        viewModelScope.launch { runCatching { repo.clearHistory() }.onFailure { repo.setError(it.message ?: "清空通话记录失败") } }
+    }
     fun clearError() = repo.clearError()
 }

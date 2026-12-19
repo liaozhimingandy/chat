@@ -1,8 +1,12 @@
 package com.aim.feature.chat
 
 import android.content.Intent
-import android.media.MediaPlayer
 import android.net.Uri
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -10,6 +14,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -28,8 +33,10 @@ import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.PhoneInTalk
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Videocam
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -38,12 +45,13 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.collectAsState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -52,37 +60,53 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.media3.common.MediaItem
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.PlayerView
 import coil.compose.AsyncImage
+import coil.request.ImageRequest
 import com.aim.core.common.AimFormat
+import com.aim.core.common.AimVoicePlayer
+import com.aim.core.common.MediaUrl
 import com.aim.core.design.components.AimAvatar
 import com.aim.core.design.components.AimMessageBubble
-import com.aim.core.design.theme.AimColor
 import com.aim.core.design.theme.AimShapes
 import com.aim.core.model.ChatMessage
-import com.aim.core.model.ContentTypes
 import com.aim.core.model.MessageBody
+import com.aim.core.model.MessageContent
 import com.aim.core.model.MessageStatus
-import kotlinx.coroutines.delay
+import kotlin.math.roundToInt
 
 @Composable
 fun ChatMessageRow(
     message: ChatMessage,
     me: String,
     isGroup: Boolean,
+    sendError: String? = null,
+    sendProgress: Int? = null,
+    mediaBaseUrl: String = "",
+    onRetry: (() -> Unit)? = null,
     onLongClick: (ChatMessage) -> Unit,
     onDownloadFile: (String, String, String) -> Unit,
+    onImageClick: ((MessageBody.Image) -> Unit)? = null,
+    onAvatarClick: ((String) -> Unit)? = null,
+    /** 长文本“更多”入口：(发送者名称, 全文内容) */
+    onExpandText: ((String, String) -> Unit)? = null,
 ) {
     val body = remember(message.clientMsgID, message.content, message.contentType) { message.body }
     if (body is MessageBody.Notice) {
+        val text = when (body.label) {
+            "消息已撤回" -> MessageContent.revokedNoticeText(message, me, isGroup)
+            "消息已删除" -> "消息已删除"
+            else -> if (body.detail.isBlank()) body.label else "${body.label} · ${body.detail}"
+        }
         Box(Modifier.fillMaxWidth().padding(vertical = 6.dp, horizontal = 32.dp), contentAlignment = Alignment.Center) {
             Surface(shape = RoundedCornerShape(999.dp), color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.85f)) {
                 Text(
-                    text = if (body.detail.isBlank()) body.label else "${body.label} · ${body.detail}",
+                    text = text,
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
@@ -92,17 +116,20 @@ fun ChatMessageRow(
         return
     }
     val isMine = message.sendID == me
+    val messageKey = message.clientMsgID.ifBlank { message.serverMsgID }
     val footer = buildString {
         append(AimFormat.time(message.sendTime))
         if (isMine) {
             append(" · ")
             append(when (message.status) {
-                MessageStatus.SENDING -> "发送中"
+                MessageStatus.SENDING -> if (sendProgress != null) "发送中… ${sendProgress}%" else "发送中…"
                 MessageStatus.FAILED -> "发送失败"
                 else -> "已发送"
             })
         }
     }
+    // 图片自带圆角外观，走裸内容模式，气泡不再叠底色和内边距（否则图片四周会出现气泡色空隙）。
+    val bareMedia = body is MessageBody.Image
     AimMessageBubble(
         isMine = isMine,
         avatarName = message.senderNickname.ifBlank { message.sendID },
@@ -110,20 +137,62 @@ fun ChatMessageRow(
         senderName = if (isGroup && !isMine) message.senderNickname.ifBlank { message.sendID } else null,
         showAvatar = true,
         footer = footer,
+        bareContent = bareMedia,
+        footerContent = if (isMine && message.status == MessageStatus.FAILED) {
+            {
+                Column(horizontalAlignment = Alignment.End, modifier = Modifier.padding(top = 2.dp)) {
+                    if (!sendError.isNullOrBlank()) {
+                        Text(
+                            text = sendError,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.error,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.widthIn(max = 232.dp).padding(horizontal = 4.dp),
+                        )
+                    }
+                    if (onRetry != null) {
+                        TextButton(
+                            onClick = onRetry,
+                            contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                            modifier = Modifier.height(30.dp),
+                        ) { Text("重发", style = MaterialTheme.typography.labelMedium) }
+                    }
+                }
+            }
+        } else null,
         onLongClick = { onLongClick(message) },
+        onAvatarClick = if (onAvatarClick != null && message.sendID.isNotBlank()) ({ onAvatarClick(message.sendID) }) else null,
     ) {
-        MessageBodyContent(body, isMine, onDownloadFile)
+        val expand: (String, Boolean) -> Unit = { text, mine ->
+            onExpandText?.invoke(if (mine) "我" else message.senderNickname.ifBlank { message.sendID }, text)
+        }
+        MessageBodyContent(
+            messageKey, body, isMine, mediaBaseUrl, onDownloadFile, onImageClick,
+            uploadProgress = if (isMine && message.status == MessageStatus.SENDING) sendProgress else null,
+            onExpandText = expand,
+        )
     }
 }
 
 @Composable
-private fun MessageBodyContent(body: MessageBody, isMine: Boolean, onDownloadFile: (String, String, String) -> Unit) {
+private fun MessageBodyContent(
+    messageKey: String,
+    body: MessageBody,
+    isMine: Boolean,
+    mediaBaseUrl: String,
+    onDownloadFile: (String, String, String) -> Unit,
+    onImageClick: ((MessageBody.Image) -> Unit)?,
+    uploadProgress: Int? = null,
+    onExpandText: ((String, Boolean) -> Unit)? = null,
+) {
     val context = LocalContext.current
+    val expand: (String, Boolean) -> Unit = { text, mine -> onExpandText?.invoke(text, mine) }
     when (body) {
-        is MessageBody.Text -> Text(body.text, style = MaterialTheme.typography.bodyLarge)
-        is MessageBody.Image -> ImageMessage(body)
-        is MessageBody.Video -> VideoMessage(body)
-        is MessageBody.Voice -> VoiceMessage(body)
+        is MessageBody.Text -> TextMessageContent(body.text) { expand(it, isMine) }
+        is MessageBody.Image -> ImageMessage(messageKey, body, mediaBaseUrl, onImageClick, uploadProgress)
+        is MessageBody.Video -> VideoMessage(body, mediaBaseUrl)
+        is MessageBody.Voice -> VoiceMessage(messageKey, body, isMine, mediaBaseUrl)
         is MessageBody.File -> FileMessage(body, onDownloadFile)
         is MessageBody.Location -> Row(
             modifier = Modifier.clickable {
@@ -149,7 +218,7 @@ private fun MessageBodyContent(body: MessageBody, isMine: Boolean, onDownloadFil
                 }
             }
             Spacer(Modifier.height(6.dp))
-            Text(body.text.ifBlank { "[引用消息]" }, style = MaterialTheme.typography.bodyLarge)
+            TextMessageContent(body.text.ifBlank { "[引用消息]" }) { expand(it, isMine) }
         }
         is MessageBody.Merge -> Column {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -174,10 +243,13 @@ private fun MessageBodyContent(body: MessageBody, isMine: Boolean, onDownloadFil
             Spacer(Modifier.width(8.dp))
             Icon(Icons.Rounded.Person, contentDescription = null, modifier = Modifier.size(16.dp))
         }
-        is MessageBody.Sticker -> AsyncImage(
-            model = body.url, contentDescription = "表情",
-            modifier = Modifier.size(110.dp).clip(AimShapes.sm), contentScale = ContentScale.Fit,
-        )
+        is MessageBody.Sticker -> {
+            val model = MediaUrl.resolve(body.url, mediaBaseUrl).ifBlank { body.url }
+            AsyncImage(
+                model = model, contentDescription = "表情",
+                modifier = Modifier.size(110.dp).clip(AimShapes.sm), contentScale = ContentScale.Fit,
+            )
+        }
         is MessageBody.CallRecord -> Row(verticalAlignment = Alignment.CenterVertically) {
             Icon(if (body.video) Icons.Rounded.Videocam else Icons.Rounded.PhoneInTalk, contentDescription = null, modifier = Modifier.size(20.dp))
             Spacer(Modifier.width(8.dp))
@@ -196,36 +268,149 @@ private fun MessageBodyContent(body: MessageBody, isMine: Boolean, onDownloadFil
 }
 
 @Composable
-private fun ImageMessage(body: MessageBody.Image) {
-    var full by remember { mutableStateOf(false) }
-    val url = body.thumbUrl.ifBlank { body.url }
-    if (url.isBlank()) {
-        Text("[图片]", style = MaterialTheme.typography.bodyLarge)
+private fun ImageMessage(
+    messageKey: String,
+    body: MessageBody.Image,
+    mediaBaseUrl: String,
+    onImageClick: ((MessageBody.Image) -> Unit)?,
+    uploadProgress: Int? = null,
+) {
+    var retry by remember(messageKey) { mutableIntStateOf(0) }
+    var loading by remember(messageKey) { mutableStateOf(true) }
+    var failed by remember(messageKey) { mutableStateOf(false) }
+    val localUri = body.localUri.trim()
+    val hasLocal = localUri.isNotBlank() && !localUri.startsWith("http")
+    val remote = MediaUrl.resolve(body.thumbUrl, mediaBaseUrl).ifBlank { MediaUrl.resolve(body.url, mediaBaseUrl) }
+    val candidates = buildList {
+        if (hasLocal) add(localUri)
+        if (remote.isNotBlank()) add(remote)
+        if (body.url.isNotBlank()) add(MediaUrl.resolve(body.url, mediaBaseUrl))
+    }.distinct()
+    val model = candidates.getOrNull(retry.coerceAtMost(candidates.lastIndex.coerceAtLeast(0))).orEmpty()
+    // 按图片真实宽高比计算显示尺寸，盒子与图片同比，ContentScale.Fit 就不会留出四周空隙。
+    val hasRatio = body.width > 0 && body.height > 0
+    val ratio = if (hasRatio) body.width.toFloat() / body.height.toFloat() else 4f / 3f
+    val (boxWidth, boxHeight) = imageDisplaySize(ratio)
+
+    if (candidates.isEmpty()) {
+        FailedImageBox(width = 160.dp, height = 110.dp, text = "图片不可用")
         return
     }
-    AsyncImage(
-        model = url,
-        contentDescription = "图片消息",
-        contentScale = ContentScale.Crop,
-        modifier = Modifier.widthIn(min = 140.dp, max = 230.dp).heightIn(min = 100.dp, max = 240.dp).clip(AimShapes.sm).clickable { full = true },
-    )
-    if (full) {
-        AlertDialog(
-            onDismissRequest = { full = false },
-            confirmButton = { TextButton(onClick = { full = false }) { Text("关闭") } },
-            text = {
-                AsyncImage(model = body.url.ifBlank { url }, contentDescription = body.name, contentScale = ContentScale.Fit, modifier = Modifier.fillMaxWidth().heightIn(max = 520.dp))
-            },
-        )
+    Box(
+        modifier = Modifier
+            .size(width = boxWidth, height = boxHeight)
+            .clip(AimShapes.sm)
+            .background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.06f))
+            .clickable { if (!failed) onImageClick?.invoke(body) },
+        contentAlignment = Alignment.Center,
+    ) {
+        key(retry) {
+            AsyncImage(
+                model = ImageRequest.Builder(LocalContext.current)
+                    .data(model)
+                    .crossfade(true)
+                    .build(),
+                contentDescription = "图片消息",
+                // 未知原始宽高时用 Crop 填满，避免再出现四周留白。
+                contentScale = if (hasRatio) ContentScale.Fit else ContentScale.Crop,
+                onLoading = { loading = true; failed = false },
+                onSuccess = { loading = false; failed = false },
+                onError = { loading = false; failed = true },
+                modifier = Modifier.fillMaxSize(),
+            )
+        }
+        if (loading && !failed) {
+            CircularProgressIndicator(modifier = Modifier.size(24.dp), strokeWidth = 2.dp)
+        }
+        if (uploadProgress != null) {
+            Box(
+                modifier = Modifier.matchParentSize().background(Color.Black.copy(alpha = 0.42f)),
+                contentAlignment = Alignment.Center,
+            ) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
+                    CircularProgressIndicator(
+                        progress = { uploadProgress.coerceIn(0, 100) / 100f },
+                        modifier = Modifier.size(28.dp),
+                        strokeWidth = 2.5.dp,
+                        color = Color.White,
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    Text("$uploadProgress%", style = MaterialTheme.typography.labelSmall, color = Color.White)
+                }
+            }
+        }
+        if (failed && uploadProgress == null) {
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Text("图片加载失败", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                TextButton(onClick = {
+                    retry += 1
+                    loading = true
+                    failed = false
+                }) {
+                    Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("重试")
+                }
+            }
+        }
     }
 }
 
 @Composable
-private fun VideoMessage(body: MessageBody.Video) {
+private fun FailedImageBox(width: androidx.compose.ui.unit.Dp, height: androidx.compose.ui.unit.Dp, text: String) {
+    Box(
+        modifier = Modifier.size(width, height).clip(AimShapes.sm).background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f)),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(text, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+}
+
+/**
+ * 微信式图片展示尺寸：盒子与图片同宽高比，最长边 220dp、最短边不小于 76dp，
+ * 超长图总高限制在 300dp 内，保证图片铺满盒子、四周不出现气泡色空隙。
+ */
+private fun imageDisplaySize(ratio: Float): Pair<Dp, Dp> {
+    val safe = ratio.takeIf { it.isFinite() && it > 0f } ?: 1f
+    val long = 220f
+    val minShort = 76f
+    var w: Float
+    var h: Float
+    if (safe >= 1f) {
+        w = long
+        h = long / safe
+    } else {
+        h = long
+        w = long * safe
+    }
+    if (w < minShort) {
+        val k = minShort / w
+        w *= k
+        h *= k
+    }
+    if (h < minShort) {
+        val k = minShort / h
+        h *= k
+        w *= k
+    }
+    val maxHeight = 300f
+    if (h > maxHeight) {
+        val k = maxHeight / h
+        h *= k
+        w *= k
+    }
+    return w.dp to h.dp
+}
+
+@Composable
+private fun VideoMessage(body: MessageBody.Video, mediaBaseUrl: String) {
     var play by remember { mutableStateOf(false) }
-    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.clickable(enabled = body.url.isNotBlank()) { play = true }) {
+    val thumb = MediaUrl.resolve(body.thumbUrl, mediaBaseUrl)
+    val local = body.localUri.trim().takeIf { it.isNotBlank() && !it.startsWith("http") }
+    val video = local ?: MediaUrl.resolve(body.url, mediaBaseUrl)
+    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.clickable(enabled = video.isNotBlank()) { play = true }) {
         Box(Modifier.size(width = 70.dp, height = 70.dp).clip(AimShapes.sm).background(Color.Black.copy(alpha = 0.25f)), contentAlignment = Alignment.Center) {
-            if (body.thumbUrl.isNotBlank()) AsyncImage(model = body.thumbUrl, contentDescription = "视频封面", contentScale = ContentScale.Crop, modifier = Modifier.size(70.dp))
+            if (thumb.isNotBlank()) AsyncImage(model = thumb, contentDescription = "视频封面", contentScale = ContentScale.Crop, modifier = Modifier.size(70.dp))
             Icon(Icons.Rounded.PlayArrow, contentDescription = "播放视频", tint = Color.White, modifier = Modifier.size(30.dp))
         }
         Spacer(Modifier.width(8.dp))
@@ -234,7 +419,7 @@ private fun VideoMessage(body: MessageBody.Video) {
             Text(if (body.duration > 0) AimFormat.duration(body.duration.toLong()) else body.name, style = MaterialTheme.typography.labelSmall)
         }
     }
-    if (play) VideoPlayerDialog(url = body.url, onDismiss = { play = false })
+    if (play) VideoPlayerDialog(url = video, onDismiss = { play = false })
 }
 
 @Composable
@@ -255,50 +440,91 @@ private fun VideoPlayerDialog(url: String, onDismiss: () -> Unit) {
 }
 
 @Composable
-private fun VoiceMessage(body: MessageBody.Voice) {
-    var playing by remember { mutableStateOf(false) }
-    var prepared by remember { mutableStateOf(false) }
-    var position by remember { mutableLongStateOf(0L) }
-    var duration by remember { mutableLongStateOf((body.duration * 1000L).coerceAtLeast(0)) }
-    val player = remember(body.url) {
-        MediaPlayer().apply {
-            runCatching {
-                setDataSource(body.url)
-                setOnPreparedListener { prepared = true; duration = it.duration.toLong(); it.start(); playing = true }
-                setOnCompletionListener { position = 0; playing = false; it.seekTo(0) }
-                setOnErrorListener { _, _, _ -> playing = false; prepared = false; true }
+private fun VoiceMessage(messageKey: String, body: MessageBody.Voice, isMine: Boolean, mediaBaseUrl: String) {
+    val voiceState by AimVoicePlayer.state.collectAsState()
+    val isCurrent = voiceState.messageID == messageKey
+    val preparing = isCurrent && voiceState.preparing
+    val playing = isCurrent && voiceState.playing
+    val error = if (isCurrent) voiceState.error else null
+    val unread = messageKey !in voiceState.playedIDs
+    val totalMs = if (isCurrent && voiceState.durationMs > 0L) voiceState.durationMs else body.duration * 1000L
+    val totalSec = (totalMs / 1000.0).roundToInt().coerceAtLeast(1)
+    val progress = if (isCurrent && totalMs > 0L) (voiceState.positionMs.toFloat() / totalMs).coerceIn(0f, 1f) else 0f
+    val contentColor = if (isMine) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface
+    val subColor = contentColor.copy(alpha = 0.78f)
+    val width = (110f + (totalSec.coerceIn(1, 60) - 1) * 1.8f).coerceIn(110f, 220f).dp
+
+    Column(
+        modifier = Modifier.width(width).clickable {
+            val resolved = MediaUrl.resolve(body.url, mediaBaseUrl)
+            AimVoicePlayer.toggle(messageKey, resolved, body.localPath)
+        },
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Box(
+                modifier = Modifier.size(32.dp).clip(CircleShape).background(contentColor.copy(alpha = 0.14f)),
+                contentAlignment = Alignment.Center,
+            ) {
+                if (preparing) {
+                    CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = contentColor)
+                } else {
+                    Icon(
+                        imageVector = if (playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                        contentDescription = if (playing) "暂停语音" else "播放语音",
+                        tint = contentColor,
+                        modifier = Modifier.size(22.dp),
+                    )
+                }
+            }
+            Spacer(Modifier.width(8.dp))
+            if (playing) {
+                VoiceWaves(color = contentColor)
+            } else {
+                Icon(Icons.Rounded.Mic, contentDescription = null, tint = subColor, modifier = Modifier.size(16.dp))
+            }
+            Spacer(Modifier.weight(1f))
+            Text(
+                text = when {
+                    preparing -> "加载中"
+                    else -> "${totalSec}″"
+                },
+                style = MaterialTheme.typography.bodyMedium,
+                color = contentColor,
+            )
+            if (unread && error == null && !playing) {
+                Spacer(Modifier.width(5.dp))
+                Box(Modifier.size(7.dp).clip(CircleShape).background(MaterialTheme.colorScheme.error))
             }
         }
-    }
-    DisposableEffect(player) { onDispose { runCatching { player.release() } } }
-    LaunchedEffect(playing) {
-        while (playing) {
-            runCatching { position = player.currentPosition.toLong() }
-            delay(200)
+        Spacer(Modifier.height(5.dp))
+        Box(
+            Modifier.fillMaxWidth().height(2.dp).clip(CircleShape).background(contentColor.copy(alpha = 0.22f)),
+        ) {
+            Box(Modifier.fillMaxWidth(progress).height(2.dp).background(contentColor.copy(alpha = 0.9f)))
+        }
+        if (!error.isNullOrBlank()) {
+            Spacer(Modifier.height(3.dp))
+            Text(error, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.error)
         }
     }
-    val toggle = {
-        if (body.url.isBlank()) {
-            // no playable URL
-        } else runCatching {
-            if (!prepared) player.prepareAsync()
-            else if (player.isPlaying) { player.pause(); playing = false }
-            else { player.start(); playing = true }
-        }
+}
+
+@Composable
+private fun VoiceWaves(color: Color) {
+    val transition = rememberInfiniteTransition(label = "voiceWaves")
+    val heights = listOf(0, 1, 2).map { idx ->
+        val h by transition.animateFloat(
+            initialValue = 4f + idx * 2f,
+            targetValue = 14f - idx * 2f,
+            animationSpec = infiniteRepeatable(tween(durationMillis = 420 + idx * 90), repeatMode = RepeatMode.Reverse),
+            label = "wave$idx",
+        )
+        h
     }
-    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.clickable { toggle() }) {
-        Icon(if (playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow, contentDescription = if (playing) "暂停语音" else "播放语音", modifier = Modifier.size(28.dp))
-        Spacer(Modifier.width(6.dp))
-        Column {
-            val total = duration.coerceAtLeast(body.duration * 1000L)
-            Text("${AimFormat.duration((position / 1000).coerceAtLeast(if (prepared) 0 else body.duration.toLong()))} / ${AimFormat.duration(total / 1000)}", style = MaterialTheme.typography.bodyMedium)
-            Box(Modifier.width(120.dp).height(3.dp).clip(CircleShape).background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.2f))) {
-                val frac = if (total > 0) (position.toFloat() / total).coerceIn(0f, 1f) else 0f
-                Box(Modifier.fillMaxWidth(frac).height(3.dp).background(MaterialTheme.colorScheme.primary))
-            }
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+        heights.forEach { h ->
+            Box(Modifier.width(3.dp).height(h.dp).clip(CircleShape).background(color))
         }
-        Spacer(Modifier.width(6.dp))
-        Icon(Icons.Rounded.Mic, contentDescription = null, modifier = Modifier.size(16.dp))
     }
 }
 

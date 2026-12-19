@@ -2,7 +2,7 @@ package com.aim.feature.conversations
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
-import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -21,15 +22,17 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.ChatBubbleOutline
 import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.GroupAdd
 import androidx.compose.material.icons.rounded.NotificationsOff
+import androidx.compose.material.icons.rounded.PersonAdd
 import androidx.compose.material.icons.rounded.PushPin
+import androidx.compose.material.icons.rounded.QrCodeScanner
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -51,17 +54,18 @@ import androidx.hilt.navigation.compose.hiltViewModel
 import com.aim.core.common.AimFormat
 import com.aim.core.design.components.AimAvatar
 import com.aim.core.design.components.AimBadge
+import com.aim.core.design.components.AimCenteredTopBar
 import com.aim.core.design.components.AimConfirmDialog
 import com.aim.core.design.components.AimEmptyState
 import com.aim.core.design.components.AimErrorState
 import com.aim.core.design.components.AimGroupAvatar
 import com.aim.core.design.components.AimInfoBanner
 import com.aim.core.design.components.AimLoading
-import com.aim.core.design.components.AimSearchField
 import com.aim.core.design.components.AimTextField
 import com.aim.core.design.theme.AimColor
 import com.aim.core.design.theme.AimShapes
 import com.aim.core.model.ConversationItem
+import com.aim.core.model.Friend
 import com.aim.core.sdk.SdkConnectionState
 
 @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
@@ -69,45 +73,62 @@ import com.aim.core.sdk.SdkConnectionState
 fun ConversationsScreen(
     onOpenChat: (String) -> Unit,
     onOpenSearch: () -> Unit,
+    onOpenScan: () -> Unit = {},
+    onAddFriend: () -> Unit = {},
     viewModel: ConversationsViewModel = hiltViewModel(),
 ) {
     val state by viewModel.state.collectAsState()
-    var showSearch by remember { mutableStateOf(false) }
+    var showPlusMenu by remember { mutableStateOf(false) }
     var showNewChat by remember { mutableStateOf(false) }
-    var newPeerID by remember { mutableStateOf("") }
+    var showCreateGroup by remember { mutableStateOf(false) }
+    var selectedGroupMembers by remember { mutableStateOf(setOf<String>()) }
+    var newChatFilter by remember { mutableStateOf("") }
+    var groupFilter by remember { mutableStateOf("") }
     var clearTarget by remember { mutableStateOf<ConversationItem?>(null) }
     var menuConvID by remember { mutableStateOf<String?>(null) }
 
     Box(Modifier.fillMaxSize()) {
         Column(Modifier.fillMaxSize().statusBarsPadding()) {
-            Row(
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Column(Modifier.weight(1f)) {
-                    Text("消息", style = MaterialTheme.typography.headlineMedium)
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Box(Modifier.size(8.dp).clip(CircleShape).background(connectionColor(state.connection)))
-                        Spacer(Modifier.width(6.dp))
-                        Text(state.connection.label, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        if (state.totalUnread > 0) {
-                            Spacer(Modifier.width(8.dp))
-                            Text("${state.totalUnread} 条未读", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Medium)
+            AimCenteredTopBar(
+                title = "消息",
+                subtitle = if (state.connection == SdkConnectionState.CONNECTED) null else state.connection.label,
+                actions = {
+                    IconButton(onClick = onOpenSearch) { Icon(Icons.Rounded.Search, contentDescription = "搜索") }
+                    Box {
+                        IconButton(onClick = { showPlusMenu = true }) { Icon(Icons.Rounded.Add, contentDescription = "更多操作") }
+                        DropdownMenu(expanded = showPlusMenu, onDismissRequest = { showPlusMenu = false }) {
+                            DropdownMenuItem(
+                                text = { Text("发起群聊") },
+                                leadingIcon = { Icon(Icons.Rounded.GroupAdd, null) },
+                                onClick = {
+                                    showPlusMenu = false
+                                    selectedGroupMembers = emptySet()
+                                    groupFilter = ""
+                                    viewModel.refreshFriends()
+                                    showCreateGroup = true
+                                },
+                            )
+                            DropdownMenuItem(
+                                text = { Text("添加好友") },
+                                leadingIcon = { Icon(Icons.Rounded.PersonAdd, null) },
+                                onClick = {
+                                    showPlusMenu = false
+                                    onAddFriend()
+                                },
+                            )
+                            DropdownMenuItem(
+                                text = { Text("扫一扫") },
+                                leadingIcon = { Icon(Icons.Rounded.QrCodeScanner, null) },
+                                onClick = {
+                                    showPlusMenu = false
+                                    onOpenScan()
+                                },
+                            )
                         }
                     }
-                }
-                IconButton(onClick = { showSearch = !showSearch }) { Icon(Icons.Rounded.Search, contentDescription = "搜索") }
-                IconButton(onClick = viewModel::refresh) { Icon(Icons.Rounded.Refresh, contentDescription = "刷新") }
-            }
+                },
+            )
 
-            if (showSearch || state.searchQuery.isNotBlank()) {
-                AimSearchField(
-                    value = state.searchQuery,
-                    onValueChange = viewModel::setQuery,
-                    placeholder = "搜索会话名称或消息预览",
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
-                )
-            }
             if (state.error != null) {
                 AimInfoBanner(state.error ?: "", tone = com.aim.core.design.components.AimBannerTone.ERROR, modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp), actionLabel = "重试", onAction = viewModel::refresh)
             }
@@ -119,11 +140,15 @@ fun ConversationsScreen(
                 state.loading && state.items.isEmpty() -> AimLoading("正在加载会话…")
                 state.error != null && state.items.isEmpty() -> AimErrorState(state.error ?: "", onRetry = viewModel::refresh)
                 state.items.isEmpty() -> AimEmptyState(
-                    title = if (state.searchQuery.isBlank()) "还没有会话" else "没有匹配的会话",
-                    message = if (state.searchQuery.isBlank()) "发起一个单聊，或先在通讯录添加好友" else "换个关键词试试",
+                    title = "还没有会话",
+                    message = "从通讯录选择好友发起聊天，或选择一个好友创建群聊",
                     icon = Icons.Rounded.ChatBubbleOutline,
-                    actionLabel = if (state.searchQuery.isBlank()) "发起新聊天" else null,
-                    onAction = if (state.searchQuery.isBlank()) ({ showNewChat = true }) else null,
+                    actionLabel = "发起新聊天",
+                    onAction = {
+                        newChatFilter = ""
+                        viewModel.refreshFriends()
+                        showNewChat = true
+                    },
                 )
                 else -> LazyColumn(
                     modifier = Modifier.fillMaxSize(),
@@ -143,14 +168,13 @@ fun ConversationsScreen(
                                 DropdownMenuItem(text = { Text(if (item.muted) "关闭免打扰" else "开启免打扰") }, leadingIcon = { Icon(Icons.Rounded.NotificationsOff, null) }, onClick = {
                                     menuConvID = null; viewModel.setMuted(item.conversationID, !item.muted)
                                 })
-                                DropdownMenuItem(text = { Text("标记已读") }, leadingIcon = { Icon(Icons.Rounded.Edit, null) }, onClick = {
-                                    menuConvID = null; viewModel.markRead(item.conversationID)
-                                })
-                                DropdownMenuItem(text = { Text("清空记录") }, onClick = {
+                                if (item.unreadCount > 0) {
+                                    DropdownMenuItem(text = { Text("标记已读") }, leadingIcon = { Icon(Icons.Rounded.Edit, null) }, onClick = {
+                                        menuConvID = null; viewModel.markRead(item.conversationID)
+                                    })
+                                }
+                                DropdownMenuItem(text = { Text("清空本机聊天记录") }, onClick = {
                                     menuConvID = null; clearTarget = item
-                                })
-                                DropdownMenuItem(text = { Text("删除会话（SDK 缺口）", color = MaterialTheme.colorScheme.error) }, onClick = {
-                                    menuConvID = null; viewModel.deleteConversation(item.conversationID)
                                 })
                             }
                         }
@@ -158,14 +182,41 @@ fun ConversationsScreen(
                 }
             }
         }
+    }
 
-        FloatingActionButton(
-            onClick = { showNewChat = true },
-            modifier = Modifier.align(Alignment.BottomEnd).padding(18.dp),
-            containerColor = MaterialTheme.colorScheme.primary,
-            contentColor = MaterialTheme.colorScheme.onPrimary,
-            shape = CircleShape,
-        ) { Icon(Icons.Rounded.Add, contentDescription = "发起新聊天") }
+    if (showCreateGroup) {
+        AlertDialog(
+            onDismissRequest = { showCreateGroup = false },
+            title = { Text("发起群聊") },
+            text = {
+                Column {
+                    FriendPickerList(
+                        friends = state.friends,
+                        filter = groupFilter,
+                        onFilterChange = { groupFilter = it },
+                        selectedIDs = selectedGroupMembers,
+                        multiSelect = true,
+                        onToggle = { id ->
+                            selectedGroupMembers = if (id in selectedGroupMembers) selectedGroupMembers - id else selectedGroupMembers + id
+                        },
+                        onPick = {},
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = selectedGroupMembers.isNotEmpty(),
+                    onClick = {
+                        val members = selectedGroupMembers.toList()
+                        showCreateGroup = false
+                        selectedGroupMembers = emptySet()
+                        viewModel.createGroup("", members) { convID -> onOpenChat(convID) }
+                    },
+                ) { Text("创建并进入") }
+            },
+            dismissButton = { TextButton(onClick = { showCreateGroup = false }) { Text("取消") } },
+            shape = AimShapes.lg,
+        )
     }
 
     if (showNewChat) {
@@ -174,32 +225,96 @@ fun ConversationsScreen(
             title = { Text("发起单聊") },
             text = {
                 Column {
-                    Text("输入对方用户 ID（不需要先加好友也可尝试由服务端陌生人策略裁决）", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Spacer(Modifier.height(10.dp))
-                    AimTextField(value = newPeerID, onValueChange = { newPeerID = it }, label = "对方用户 ID")
+                    Text("从好友列表选择一位联系人发起聊天。", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Spacer(Modifier.height(6.dp))
+                    FriendPickerList(
+                        friends = state.friends,
+                        filter = newChatFilter,
+                        onFilterChange = { newChatFilter = it },
+                        selectedIDs = emptySet(),
+                        multiSelect = false,
+                        onToggle = {},
+                        onPick = { friend ->
+                            showNewChat = false
+                            onOpenChat(viewModel.directConversationID(friend.friendUserID))
+                        },
+                    )
                 }
             },
-            confirmButton = {
-                TextButton(enabled = newPeerID.isNotBlank(), onClick = {
-                    val conv = viewModel.directConversationID(newPeerID)
-                    showNewChat = false
-                    onOpenChat(conv)
-                }) { Text("进入聊天") }
-            },
-            dismissButton = { TextButton(onClick = { showNewChat = false }) { Text("取消") } },
+            confirmButton = { TextButton(onClick = { showNewChat = false }) { Text("取消") } },
             shape = AimShapes.lg,
         )
     }
 
     clearTarget?.let { target ->
         AimConfirmDialog(
-            title = "清空聊天记录",
-            message = "将清空与「${target.title}」的服务端会话消息，操作不可撤销。",
-            confirmText = "清空",
+            title = "清空本机聊天记录",
+            message = "仅清空与「${target.title}」保存在本机的聊天记录，不会删除服务端历史消息，其他设备不受影响。确定继续吗？",
+            confirmText = "清空本机记录",
             danger = true,
             onConfirm = { viewModel.clearHistory(target.conversationID); clearTarget = null },
             onDismiss = { clearTarget = null },
         )
+    }
+}
+
+@Composable
+private fun FriendPickerList(
+    friends: List<Friend>,
+    filter: String,
+    onFilterChange: (String) -> Unit,
+    selectedIDs: Set<String>,
+    multiSelect: Boolean,
+    onToggle: (String) -> Unit,
+    onPick: (Friend) -> Unit,
+) {
+    AimTextField(value = filter, onValueChange = onFilterChange, label = "搜索好友", placeholder = "昵称或 AIM ID")
+    Spacer(Modifier.height(6.dp))
+    if (friends.isEmpty()) {
+        Text(
+            "暂无好友，请先到通讯录添加好友。",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(vertical = 12.dp),
+        )
+        return
+    }
+    val filtered = remember(friends, filter) {
+        if (filter.isBlank()) friends else friends.filter {
+            it.displayName.contains(filter, true) || it.friendUserID.contains(filter, true)
+        }
+    }
+    if (filtered.isEmpty()) {
+        Text(
+            "没有匹配的好友",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(vertical = 12.dp),
+        )
+        return
+    }
+    LazyColumn(Modifier.fillMaxWidth().heightIn(max = 280.dp)) {
+        items(filtered, key = { it.friendUserID }) { friend ->
+            Row(
+                Modifier.fillMaxWidth()
+                    .clickable { if (multiSelect) onToggle(friend.friendUserID) else onPick(friend) }
+                    .padding(vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                if (multiSelect) {
+                    Checkbox(
+                        checked = friend.friendUserID in selectedIDs,
+                        onCheckedChange = { onToggle(friend.friendUserID) },
+                    )
+                }
+                AimAvatar(friend.displayName, friend.faceURL, size = 38.dp)
+                Spacer(Modifier.width(10.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(friend.displayName, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text("AIM ID：${friend.friendUserID}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+            }
+        }
     }
 }
 
@@ -213,10 +328,12 @@ private fun ConversationRow(item: ConversationItem, onClick: () -> Unit, onLongC
             .padding(horizontal = 16.dp, vertical = 11.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
+        // 群名可以留空（未设置），列表里运行时回退成「群聊」，不把人数写进名称
+        val displayTitle = item.title.ifBlank { if (item.isGroup) "群聊" else "用户" }
         if (item.isGroup) {
-            AimGroupAvatar(names = item.memberNames.ifEmpty { listOf(item.title) }, size = 50.dp)
+            AimGroupAvatar(names = item.memberNames.ifEmpty { listOf(displayTitle) }, size = 50.dp)
         } else {
-            AimAvatar(name = item.title, url = item.faceURL, size = 50.dp)
+            AimAvatar(name = displayTitle, url = item.faceURL, size = 50.dp)
         }
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
@@ -225,7 +342,7 @@ private fun ConversationRow(item: ConversationItem, onClick: () -> Unit, onLongC
                     Icon(Icons.Rounded.PushPin, contentDescription = "已置顶", tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(14.dp))
                     Spacer(Modifier.width(4.dp))
                 }
-                Text(item.title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                Text(displayTitle, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
                 Spacer(Modifier.width(8.dp))
                 Text(AimFormat.time(item.previewTime), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
@@ -254,7 +371,8 @@ private fun ConversationRow(item: ConversationItem, onClick: () -> Unit, onLongC
 
 private fun connectionColor(state: SdkConnectionState) = when (state) {
     SdkConnectionState.CONNECTED -> AimColor.Success
-    SdkConnectionState.CONNECTING, SdkConnectionState.READY -> AimColor.Warning
-    SdkConnectionState.FAILED, SdkConnectionState.KICKED -> AimColor.Danger
+    SdkConnectionState.CONNECTING, SdkConnectionState.RECONNECTING, SdkConnectionState.READY -> AimColor.Warning
+    SdkConnectionState.FAILED, SdkConnectionState.KICKED, SdkConnectionState.TOKEN_EXPIRED,
+    SdkConnectionState.DISCONNECTED -> AimColor.Danger
     else -> AimColor.InkSecondary
 }

@@ -6,9 +6,9 @@ import java.nio.charset.StandardCharsets
 
 sealed interface MessageBody {
     data class Text(val text: String) : MessageBody
-    data class Image(val url: String, val thumbUrl: String, val width: Int, val height: Int, val name: String) : MessageBody
-    data class Video(val url: String, val thumbUrl: String, val duration: Int, val name: String) : MessageBody
-    data class Voice(val url: String, val duration: Int) : MessageBody
+    data class Image(val url: String, val thumbUrl: String, val width: Int, val height: Int, val name: String, val localUri: String = "") : MessageBody
+    data class Video(val url: String, val thumbUrl: String, val duration: Int, val name: String, val localUri: String = "") : MessageBody
+    data class Voice(val url: String, val duration: Int, val localPath: String = "") : MessageBody
     data class File(val url: String, val name: String, val size: Long, val mime: String) : MessageBody
     data class Location(val latitude: Double, val longitude: Double, val description: String) : MessageBody
     data class Quote(val text: String, val quotedSender: String, val quotedText: String) : MessageBody
@@ -45,7 +45,11 @@ object MessageContent {
         val trimmed = raw.trim()
         val direct = normalizeTextPayload(trimmed)
         if (direct != trimmed) return direct
-        if (trimmed.startsWith("{") || trimmed.startsWith("[") || trimmed.startsWith("\"")) return raw
+        if (trimmed.startsWith("{") || trimmed.startsWith("[")) return raw
+        if (trimmed.length >= 2 && trimmed.startsWith("\"") && trimmed.endsWith("\"")) {
+            val unquoted = runCatching { JSONObject("{\"v\":$trimmed}").optString("v") }.getOrNull()
+            if (!unquoted.isNullOrBlank()) return decodeUtf8(unquoted)
+        }
         if (trimmed.length >= 8 && trimmed.length % 4 == 0 && pad.matches(trimmed)) {
             val decoded = runCatching {
                 String(Base64.decode(trimmed, Base64.DEFAULT), StandardCharsets.UTF_8)
@@ -80,6 +84,12 @@ object MessageContent {
         return ""
     }
 
+    private fun unwrapMediaElem(obj: JSONObject?): JSONObject? {
+        if (obj == null) return null
+        val key = listOf("pictureElem", "videoElem", "soundElem", "fileElem").firstOrNull { obj.has(it) } ?: return obj
+        return obj.optJSONObject(key) ?: obj
+    }
+
     fun decode(msg: ChatMessage): MessageBody {
         val raw = decodeUtf8(msg.content.ifBlank { fallbackElemContentFromMessage(msg) }).trim()
         val type = msg.contentType
@@ -98,30 +108,41 @@ object MessageContent {
                 MessageBody.Text(obj?.optString("text") ?: normalizeTextPayload(raw))
             }
             ContentTypes.PICTURE -> {
-                val obj = parseObject(raw)
+                val obj = unwrapMediaElem(parseObject(raw))
                 val source = obj?.optJSONObject("sourcePicture")
                 val big = obj?.optJSONObject("bigPicture")
                 val snap = obj?.optJSONObject("snapshotPicture")
-                val url = choose(obj?.optString("url"), source?.optString("url"), big?.optString("url"), raw.takeIf { it.startsWith("http") })
-                val thumb = choose(obj?.optString("snapshotUrl"), snap?.optString("url"), source?.optString("url"), url)
-                MessageBody.Image(url, thumb, source?.optInt("width") ?: obj?.optInt("width") ?: 0,
-                    source?.optInt("height") ?: obj?.optInt("height") ?: 0, obj?.optString("fileName") ?: "图片")
+                val url = choose(source?.optString("url"), big?.optString("url"), obj?.optString("url"), raw.takeIf { it.startsWith("http") || it.startsWith("/") })
+                val thumb = choose(source?.optString("url"), url, snap?.optString("url"), big?.optString("url"), obj?.optString("snapshotUrl"))
+                MessageBody.Image(
+                    url = url,
+                    thumbUrl = thumb,
+                    width = source?.optInt("width") ?: obj?.optInt("width") ?: 0,
+                    height = source?.optInt("height") ?: obj?.optInt("height") ?: 0,
+                    name = obj?.optString("fileName") ?: "图片",
+                    localUri = obj?.optString("localUri").orEmpty(),
+                )
             }
             ContentTypes.VIDEO -> {
-                val obj = parseObject(raw)
+                val obj = unwrapMediaElem(parseObject(raw))
                 MessageBody.Video(
-                    choose(obj?.optString("videoUrl"), obj?.optString("url"), raw.takeIf { it.startsWith("http") }),
+                    choose(obj?.optString("videoUrl"), obj?.optString("url"), raw.takeIf { it.startsWith("http") || it.startsWith("/") }),
                     choose(obj?.optString("snapshotUrl"), obj?.optString("thumbUrl")),
                     (obj?.optInt("duration") ?: 0),
                     obj?.optString("fileName") ?: "视频",
+                    obj?.optString("localUri").orEmpty(),
                 )
             }
             ContentTypes.VOICE -> {
-                val obj = parseObject(raw)
-                MessageBody.Voice(choose(obj?.optString("sourceUrl"), obj?.optString("url"), raw.takeIf { it.startsWith("http") }), obj?.optInt("duration") ?: 0)
+                val obj = unwrapMediaElem(parseObject(raw))
+                MessageBody.Voice(
+                    url = choose(obj?.optString("sourceUrl"), obj?.optString("url"), raw.takeIf { it.startsWith("http") || it.startsWith("/") }),
+                    duration = obj?.optInt("duration") ?: 0,
+                    localPath = obj?.optString("localPath").orEmpty(),
+                )
             }
             ContentTypes.FILE -> {
-                val obj = parseObject(raw)
+                val obj = unwrapMediaElem(parseObject(raw))
                 MessageBody.File(
                     choose(obj?.optString("fileUrl"), obj?.optString("url"), obj?.optString("sourceUrl"), raw.takeIf { it.startsWith("http") }),
                     obj?.optString("fileName") ?: "文件",
@@ -179,11 +200,44 @@ object MessageContent {
         }
     }
 
+    /**
+     * SendMessage callbacks return MsgStruct with `content` cleared but typed `*Elem` objects populated.
+     * Rebuild the content payload from those elements so sent media/quote/notice messages render immediately.
+     */
+    private fun contentFromElem(raw: JSONObject, contentType: Int): String {
+        if (contentType == ContentTypes.TEXT || contentType == ContentTypes.AT_TEXT || contentType == ContentTypes.ADVANCED_TEXT) {
+            val text = raw.optJSONObject("textElem")?.optString("content")
+                ?: raw.optJSONObject("atTextElem")?.optString("text")
+                ?: raw.optJSONObject("advancedTextElem")?.optString("text")
+            if (!text.isNullOrBlank()) return text
+        }
+        val key = when (contentType) {
+            ContentTypes.PICTURE -> "pictureElem"
+            ContentTypes.VOICE -> "soundElem"
+            ContentTypes.VIDEO -> "videoElem"
+            ContentTypes.FILE -> "fileElem"
+            ContentTypes.LOCATION -> "locationElem"
+            ContentTypes.QUOTE -> "quoteElem"
+            ContentTypes.MERGER -> "mergeElem"
+            ContentTypes.CARD -> "cardElem"
+            ContentTypes.CUSTOM -> "customElem"
+            ContentTypes.VOICE_CALL, ContentTypes.VIDEO_CALL -> "callRecordElem"
+            else -> ""
+        }
+        if (key.isNotBlank()) {
+            raw.optJSONObject(key)?.let { return it.toString() }
+        }
+        return fallbackElemContent(raw)
+    }
+
     private fun fallbackElemContentFromMessage(msg: ChatMessage): String = ""
 
-    fun decodeRawJson(raw: JSONObject): ChatMessage {
+    fun decodeRawJson(obj: JSONObject): ChatMessage {
+        val raw = if (obj.optInt("contentType", 0) == 0 && obj.optString("clientMsgID").isBlank()) {
+            obj.optJSONObject("message") ?: obj
+        } else obj
         val contentType = raw.optInt("contentType", 0)
-        val content = raw.optString("content").ifBlank { fallbackElemContent(raw) }
+        val content = raw.optString("content").ifBlank { contentFromElem(raw, contentType) }
         val sendTime = raw.optLong("sendTime").takeIf { it > 0 } ?: raw.optLong("createTime")
         return ChatMessage(
             clientMsgID = raw.optString("clientMsgID"),
@@ -203,6 +257,42 @@ object MessageContent {
     }
 
     fun preview(msg: ChatMessage): String = msg.body.shortText()
+
+    fun revokedNoticeContent(revokerID: String, revokerNickname: String = "", revokeTime: Long = System.currentTimeMillis()): String {
+        val detail = JSONObject()
+            .put("revokerID", revokerID)
+            .put("revokerNickname", revokerNickname)
+            .put("revokeTime", revokeTime)
+            .toString()
+        return JSONObject().put("detail", detail).toString()
+    }
+
+    fun asRevokedNotice(
+        msg: ChatMessage,
+        revokerID: String = msg.sendID,
+        revokerNickname: String = msg.senderNickname,
+        revokeTime: Long = System.currentTimeMillis(),
+    ): ChatMessage = msg.copy(
+        contentType = ContentTypes.REVOKE_NOTIFICATION,
+        content = revokedNoticeContent(revokerID, revokerNickname, revokeTime),
+    )
+
+    /** 撤回提示只展示可读文案，禁止把 SDK 通知正文中的 JSON 细节直接暴露给用户。 */
+    fun revokedNoticeText(message: ChatMessage, me: String, isGroup: Boolean): String {
+        val detail = (decode(message) as? MessageBody.Notice)?.detail.orEmpty()
+        val obj = parseObject(detail)
+        val revokerID = choose(obj?.optString("revokerID"), obj?.optString("revokerId"), obj?.optString("operatorID"))
+            .ifBlank { message.sendID }
+        val revokerNickname = choose(obj?.optString("revokerNickname"), obj?.optString("operatorNickname"))
+        val actor = when {
+            revokerID.isNotBlank() && revokerID == me -> "你"
+            !isGroup -> "对方"
+            revokerNickname.isNotBlank() -> revokerNickname
+            message.sendID == revokerID && message.senderNickname.isNotBlank() -> message.senderNickname
+            else -> "群成员"
+        }
+        return "${actor}撤回了一条消息"
+    }
 
     fun MessageBody.shortText(): String = when (this) {
         is MessageBody.Text -> text.replace("\n", " ")
@@ -226,7 +316,8 @@ object MessageContent {
         return runCatching { JSONObject(t) }.getOrNull()
     }
 
-    private fun choose(vararg values: String?): String = values.firstOrNull { !it.isNullOrBlank() && !it.startsWith("/") }.orEmpty()
+    private fun choose(vararg values: String?): String =
+        values.firstOrNull { !it.isNullOrBlank() && it.trim().lowercase() != "null" }?.trim().orEmpty()
 
     private fun noticeDetail(raw: String): String {
         val obj = parseObject(raw) ?: return ""

@@ -1,7 +1,14 @@
 package com.aim.core.notification
 
+import com.aim.core.common.AimAppState
+import com.aim.core.common.AimSoundPlayer
+import com.aim.core.common.AimVoicePlayer
 import com.aim.core.model.CapabilityNotes
+import com.aim.core.model.ConversationIds
 import com.aim.core.sdk.AimSdkManager
+import com.aim.core.sdk.ConversationRepository
+import com.aim.core.sdk.SdkConnectionState
+import com.aim.core.sdk.event.AimSdkEvent
 import com.aim.core.storage.SettingsStore
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -9,71 +16,204 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import java.util.concurrent.ConcurrentHashMap
 import javax.inject.Inject
 import javax.inject.Singleton
 
 /**
  * Local notifications triggered by real SDK events while the process is alive.
- * This is NOT FCM push; FCM status is reported as BLOCKED until google-services.json is provided.
+ * Background delivery without a living process requires FCM, which is currently BLOCKED
+ * (no google-services.json / server push configuration); nothing here pretends to be FCM.
  */
 @Singleton
 class NotificationCoordinator @Inject constructor(
     private val sdk: AimSdkManager,
     private val settings: SettingsStore,
     private val helper: NotificationHelper,
+    private val conversations: ConversationRepository,
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private val messageMutex = Mutex()
+    private val localUnread = ConcurrentHashMap<String, Int>()
+    @Volatile
+    private var knownAccountID: String = ""
 
     val fcmStatus: String = CapabilityNotes.FCM
 
     init {
         scope.launch {
-            sdk.signals.collect { signal ->
-                when (signal.type) {
-                    "im.message.new", "im.message.offline" -> {
-                        delay(600)
-                        val enabled = settings.notificationsEnabled.first()
-                        val dnd = settings.dndEnabled.first()
-                        if (enabled && !dnd) notifyLatestUnread()
+            sdk.connectionState.collect { conn ->
+                when (conn) {
+                    SdkConnectionState.CONNECTED -> {
+                        val uid = sdk.currentUserID()
+                        if (uid.isNotBlank()) knownAccountID = uid
                     }
-                    "rtc.call.incoming" -> {
-                        if (settings.notificationsEnabled.first() && !settings.dndEnabled.first()) {
-                            runCatching {
-                                val incoming = sdk.ensureClient().rtc.incomingCalls().firstOrNull()
-                                if (incoming != null) {
-                                    helper.postIncomingCall(incoming.callID, incoming.callerID.ifBlank { "AIM 来电" }, incoming.isVideo)
-                                }
-                            }
+                    SdkConnectionState.LOGGED_OUT, SdkConnectionState.CLOSED,
+                    SdkConnectionState.KICKED, SdkConnectionState.TOKEN_EXPIRED -> {
+                        val uid = knownAccountID.ifBlank { sdk.currentUserID() }
+                        if (uid.isNotBlank()) {
+                            helper.clearAllFor(uid)
+                            localUnread.keys.removeIf { it.startsWith("$uid|") }
                         }
+                        synchronized(localUnread) { localUnread.clear() }
+                        knownAccountID = ""
+                        AimSoundPlayer.stopIncomingRing()
+                        AimSoundPlayer.releaseAll()
+                        AimVoicePlayer.reset()
                     }
-                    "rtc.group.call.incoming" -> {
-                        if (settings.notificationsEnabled.first() && !settings.dndEnabled.first()) {
-                            runCatching {
-                                val incoming = sdk.ensureClient().group.incoming().firstOrNull()
-                                if (incoming != null) {
-                                    helper.postIncomingCall(incoming.callID, "群通话来电", incoming.callType == 2)
-                                }
-                            }
-                        }
-                    }
-                    "rtc.call.ended", "rtc.group.call.ended" -> Unit
+                    else -> Unit
+                }
+            }
+        }
+        scope.launch {
+            sdk.events.collect { event ->
+                when (event) {
+                    is AimSdkEvent.MessageReceived -> scope.launch { handleMessage(event) }
+                    is AimSdkEvent.Rtc -> scope.launch { handleRtc(event) }
+                    else -> Unit
                 }
             }
         }
     }
 
-    private suspend fun notifyLatestUnread() {
-        val uid = sdk.currentUserID()
-        if (uid.isBlank()) return
-        runCatching {
-            val convs = sdk.ensureClient().im.conversations().filter { it.unreadCount > 0 }
-            if (convs.isEmpty()) return
-            val top = convs.maxByOrNull { it.unreadCount } ?: return
-            val total = convs.sumOf { it.unreadCount }
-            val title = top.showName.ifBlank { "AIM 新消息" }
-            val body = if (total > 1) "你有 $total 条未读消息" else "你收到一条新消息"
-            helper.postMessage(top.conversationID, title, body)
+    private fun conversationIdOf(event: AimSdkEvent.MessageReceived, me: String): String {
+        val m = event.message
+        return if (m.groupID.isNotBlank() || m.sessionType == 3) {
+            ConversationIds.group(m.groupID)
+        } else {
+            ConversationIds.direct(m.sendID, me)
         }
+    }
+
+    private suspend fun handleMessage(event: AimSdkEvent.MessageReceived) = messageMutex.withLock {
+        val me = sdk.currentUserID()
+        if (me.isBlank()) return@withLock
+        knownAccountID = me
+        val m = event.message
+        // Own messages never trigger incoming message notifications or sounds.
+        if (m.isMine || m.sendID == me) return@withLock
+        val enabled = settings.notificationsEnabled.first()
+        if (!enabled) return@withLock
+        val dnd = settings.dndEnabled.first()
+        val soundEnabled = settings.messageSoundEnabled.first()
+        val preview = settings.notificationPreviewEnabled.first()
+
+        val convID = conversationIdOf(event, me)
+        if (convID.isBlank() || convID == "si_$me") return@withLock
+        // The conversation currently visible in the foreground suppresses duplicate alerts.
+        if (AimAppState.appInForeground && AimAppState.currentConversationID == convID) return@withLock
+
+        var item = conversations.state.value.items.firstOrNull { it.conversationID == convID }
+        if (item == null) {
+            // ConversationRepository refreshes shortly after MessageReceived; give it one short chance
+            // to supply title/mute metadata without blocking the event stream.
+            delay(220)
+            item = conversations.state.value.items.firstOrNull { it.conversationID == convID }
+        }
+        val muted = item?.muted == true
+        val sender = m.senderNickname.ifBlank {
+            if (m.groupID.isNotBlank()) m.sendID else (item?.title ?: m.sendID)
+        }
+        val title = item?.title?.ifBlank { null }
+            ?: if (m.groupID.isNotBlank()) (m.groupID.ifBlank { "群聊" }) else sender.ifBlank { "AIM 新消息" }
+        val body = runCatching { m.preview }.getOrNull()?.ifBlank { null } ?: "[新消息]"
+        val time = m.sendTime.takeIf { it > 0 } ?: event.receivedAt
+        // ConversationRepository refresh is asynchronous, so item.unreadCount may lag one or
+        // more events behind. Keep a monotonic local estimate and take the larger value so
+        // consecutive messages cannot regress the displayed unread count to a stale "1".
+        val key = "$me|$convID"
+        val localCount = localUnread.merge(key, 1, Int::plus) ?: 1
+        val unread = maxOf(item?.unreadCount ?: 0, localCount)
+
+        val allowSound = soundEnabled && !dnd && !muted
+        val background = !AimAppState.appInForeground
+        // Foreground: play in-app sound ourselves and post a silent notification (never both).
+        // Background: Android notification channel owns playback of message.wav.
+        val soundViaChannel = background && allowSound
+        if (!background && allowSound) {
+            AimSoundPlayer.playMessage()
+        }
+        helper.postMessage(
+            accountID = me,
+            conversationID = convID,
+            conversationTitle = title,
+            sender = sender,
+            body = body,
+            time = time,
+            unreadCount = unread,
+            previewVisible = preview,
+            soundViaChannel = soundViaChannel,
+        )
+    }
+
+    private suspend fun handleRtc(event: AimSdkEvent.Rtc) {
+        val me = sdk.currentUserID()
+        if (me.isBlank()) return
+        knownAccountID = me
+        val type = event.type
+        val data = event.data
+        val callID = event.callID.ifBlank { data.callID }
+        val isGroup = type.startsWith("rtc.group.call.")
+        when {
+            type == "rtc.call.incoming" -> {
+                if (callID.isBlank()) return
+                if (!settings.notificationsEnabled.first()) return
+                AimSoundPlayer.startIncomingRing(callID)
+                val caller = data.callerID
+                val name = runCatching {
+                    sdk.ensureClient().user.usersInfo(listOf(caller)).firstOrNull()?.nickname
+                }.getOrNull().orEmpty().ifBlank { caller.ifBlank { "AIM 来电" } }
+                helper.postIncomingCall(
+                    accountID = me,
+                    callID = callID,
+                    title = name,
+                    video = data.video || data.callType == 2,
+                    groupCall = false,
+                )
+            }
+            type == "rtc.group.call.incoming" -> {
+                if (callID.isBlank()) return
+                if (!settings.notificationsEnabled.first()) return
+                AimSoundPlayer.startIncomingRing(callID)
+                val groupID = data.groupID
+                val groupName = runCatching {
+                    sdk.ensureClient().im.groupsInfo(listOf(groupID)).firstOrNull()?.groupName
+                }.getOrNull().orEmpty().ifBlank { groupID.ifBlank { "群通话" } }
+                helper.postIncomingCall(
+                    accountID = me,
+                    callID = callID,
+                    title = groupName,
+                    video = data.video || data.callType == 2,
+                    groupCall = true,
+                )
+            }
+            isTerminalOrAnswered(type) && callID.isNotBlank() -> {
+                AimSoundPlayer.stopIncomingRing(callID)
+                helper.cancelIncomingCall(me)
+            }
+            "rtc.media.disconnected" == type || "rtc.media.failed" == type -> {
+                // Media going down does not by itself prove the business call ended; keep the
+                // business notification/ring cleanup driven by explicit call lifecycle events.
+            }
+        }
+    }
+
+    private fun isTerminalOrAnswered(type: String): Boolean {
+        if (!type.startsWith("rtc.call.") && !type.startsWith("rtc.group.call.")) return false
+        val suffix = type.substringAfterLast('.')
+        // "accepted"/"connected"/"disconnected" are intentionally excluded: for a group call,
+        // another participant accepting or a transient media disconnect must not dismiss this
+        // user's still-ringing invitation. User-initiated accept/reject paths cancel explicitly.
+        return suffix in setOf("rejected", "cancel", "cancelled", "canceled", "ended", "failed", "timeout")
+    }
+
+    /** Dismiss a conversation's notification and reset its locally tracked unread counter. */
+    fun clearConversation(accountID: String, conversationID: String) {
+        if (accountID.isBlank() || conversationID.isBlank()) return
+        localUnread.remove("$accountID|$conversationID")
+        helper.clearMessage(accountID, conversationID)
     }
 }
 

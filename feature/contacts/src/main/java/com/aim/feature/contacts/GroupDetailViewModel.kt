@@ -3,6 +3,10 @@ package com.aim.feature.contacts
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.aim.core.model.ConversationIds
+import com.aim.core.model.Friend
+import com.aim.core.sdk.ContactRepository
+import com.aim.core.sdk.ConversationRepository
 import com.aim.core.sdk.GroupDetailState
 import com.aim.core.model.GroupMember
 import com.aim.core.sdk.AimSdkManager
@@ -12,6 +16,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import javax.inject.Inject
@@ -23,6 +28,9 @@ data class GroupDetailUiState(
     val error: String? = null,
     val busy: Boolean = false,
     val finished: Boolean = false,
+    val muted: Boolean = false,
+    val pinned: Boolean = false,
+    val friends: List<Friend> = emptyList(),
 ) {
     val myRole: Int get() = detail.members.firstOrNull { it.userID == myID }?.roleLevel ?: 20
     val isOwner: Boolean get() = myRole >= 100
@@ -33,6 +41,8 @@ data class GroupDetailUiState(
 class GroupDetailViewModel @Inject constructor(
     savedStateHandle: SavedStateHandle,
     private val repo: GroupRepository,
+    private val contacts: ContactRepository,
+    private val conversationRepo: ConversationRepository,
     private val sdk: AimSdkManager,
 ) : ViewModel() {
     val groupID: String = savedStateHandle.get<String>("groupID").orEmpty()
@@ -42,12 +52,58 @@ class GroupDetailViewModel @Inject constructor(
     private val finished = MutableStateFlow(false)
     private val myID = MutableStateFlow(sdk.currentUserID())
 
+    private val conversationID: String get() = ConversationIds.group(groupID)
+    private val mutedFlow = conversationRepo.state
+        .map { st -> st.items.firstOrNull { it.conversationID == conversationID }?.muted ?: false }
+    private val pinnedFlow = conversationRepo.state
+        .map { st -> st.items.firstOrNull { it.conversationID == conversationID }?.isPinned ?: false }
+    private val friendsFlow = contacts.state
+        .map { it.friends }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
     val state: StateFlow<GroupDetailUiState> = combine(repo.detail, notice, error, busy, myID) { d, n, e, b, me ->
         GroupDetailUiState(d, me, n, e, b, false)
     }.combine(finished) { st, f -> st.copy(finished = f) }
+        .combine(mutedFlow) { st, muted -> st.copy(muted = muted) }
+        .combine(pinnedFlow) { st, pinned -> st.copy(pinned = pinned) }
+        .combine(friendsFlow) { st, friends -> st.copy(friends = friends) }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), GroupDetailUiState(myID = sdk.currentUserID()))
 
-    init { refresh() }
+    init {
+        refresh()
+        viewModelScope.launch { runCatching { conversationRepo.refresh() } }
+        viewModelScope.launch { runCatching { contacts.refresh() } }
+    }
+
+    fun setMuted(muted: Boolean) {
+        viewModelScope.launch {
+            notice.value = null
+            error.value = null
+            runCatching { conversationRepo.setMuted(conversationID, muted) }
+                .onSuccess { notice.value = if (muted) "已开启群消息免打扰" else "已关闭群消息免打扰" }
+                .onFailure { error.value = "设置免打扰失败：${sdk.mapError(it).message}" }
+        }
+    }
+
+    fun setPinned(pinned: Boolean) {
+        viewModelScope.launch {
+            notice.value = null
+            error.value = null
+            runCatching { conversationRepo.setPinned(conversationID, pinned) }
+                .onSuccess { notice.value = if (pinned) "已置顶会话" else "已取消置顶" }
+                .onFailure { error.value = "设置置顶失败：${sdk.mapError(it).message}" }
+        }
+    }
+
+    fun clearHistory() {
+        viewModelScope.launch {
+            notice.value = null
+            error.value = null
+            runCatching { conversationRepo.clearHistory(conversationID) }
+                .onSuccess { notice.value = "已清空本机聊天记录" }
+                .onFailure { error.value = "清空失败：${sdk.mapError(it).message}" }
+        }
+    }
 
     fun refresh() { viewModelScope.launch { myID.value = sdk.currentUserID(); repo.loadDetail(groupID) } }
     fun clearMessage() { notice.value = null; error.value = null }
@@ -64,8 +120,8 @@ class GroupDetailViewModel @Inject constructor(
     fun updateGroup(name: String, faceURL: String, introduction: String, notification: String) = runOp("群资料已更新") {
         repo.updateGroup(groupID, name.trim().ifBlank { null }, faceURL.trim().ifBlank { null }, introduction, notification)
     }
-    fun invite(userIDsCSV: String, reason: String) = runOp("成员已邀请") {
-        repo.invite(groupID, userIDsCSV.split(",", "，", " ", "\n"), reason)
+    fun invite(userIDs: List<String>, reason: String) = runOp("成员已邀请") {
+        repo.invite(groupID, userIDs, reason)
     }
     fun kick(userID: String) = runOp("已移除成员") { repo.kick(groupID, userID) }
     fun setRole(userID: String, admin: Boolean) = runOp(if (admin) "已设为管理员" else "已取消管理员") { repo.setRole(groupID, userID, admin) }
