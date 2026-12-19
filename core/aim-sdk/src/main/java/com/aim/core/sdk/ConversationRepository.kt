@@ -105,8 +105,12 @@ class ConversationRepository @Inject constructor(
                 val friend = friends[peerID]
                 val group = groups[peerID]
                 val title: String = when {
-                    // 群名允许为空：对外统一显示「群聊」，群 ID 只在内部使用，绝不当展示名
-                    isGroup -> group?.groupName?.trim().orEmpty().ifBlank { "群聊" }
+                    // 群名允许为空：未命名群显示「群聊（人数）」，人数取群信息实时值，不写进群名、不当群 ID 展示
+                    isGroup -> group?.let { g ->
+                        g.groupName.trim().ifBlank {
+                            if (g.memberCount > 0) "群聊（${g.memberCount}）" else "群聊"
+                        }
+                    } ?: "群聊"
                     else -> friend?.remark?.ifBlank { user?.nickname ?: friend?.nickname ?: c.showName.ifBlank { peerID } }
                 }.orEmpty()
                 val faceURL = when {
