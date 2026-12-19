@@ -219,10 +219,8 @@ class ChatViewModel @Inject constructor(
             if (isGroup) {
                 val g = runCatching { client.im.groupsInfo(listOf(peer)).firstOrNull() }.getOrNull()
                 memberCount = g?.memberCount ?: 0
-                // 群名允许为空：未命名群按「群聊（人数）」展示，不退回群 ID
-                title = g?.groupName?.trim().orEmpty().ifBlank {
-                    if (memberCount > 0) "群聊（$memberCount）" else "群聊"
-                }
+                // 群名允许为空：对外统一显示「群聊」，群 ID 只内部使用，绝不当展示名
+                title = g?.groupName?.trim().orEmpty().ifBlank { "群聊" }
                 if (g == null) warning = "群聊不存在或你已不在群中"
             } else {
                 val u = runCatching { client.user.usersInfo(listOf(peer)).firstOrNull() }.getOrNull()

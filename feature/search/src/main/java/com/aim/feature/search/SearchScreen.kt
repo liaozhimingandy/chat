@@ -91,7 +91,7 @@ fun SearchScreen(
                             AimGroupAvatar(listOf(g.groupName.ifBlank { "群" }), size = 44.dp)
                             Spacer(Modifier.width(10.dp))
                             Column(Modifier.weight(1f)) {
-                                Text(g.groupName.ifBlank { "未命名群聊" }, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                                Text(g.groupName.trim().ifBlank { "群聊" }, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
                                 Text("${g.memberCount} 名成员", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             }
                         }

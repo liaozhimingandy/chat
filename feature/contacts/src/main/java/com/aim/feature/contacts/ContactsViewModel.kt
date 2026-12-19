@@ -116,7 +116,10 @@ class ContactsViewModel @Inject constructor(
             // 建群不要求输入群名：直接透传（通常为空），人数由界面运行时动态展示，不写进名称
             val finalName = name.trim()
             groupRepo.createGroup(finalName, memberIDs)
-                .onSuccess { message.value = "已创建群聊：${it.displayName}"; tab.value = ContactsTab.GROUPS }
+                .onSuccess { group ->
+                    message.value = if (group.groupName.isBlank()) "已创建群聊" else "已创建群聊：${group.groupName}"
+                    tab.value = ContactsTab.GROUPS
+                }
                 .onFailure { error.value = it.message }
             busy.value = false
         }

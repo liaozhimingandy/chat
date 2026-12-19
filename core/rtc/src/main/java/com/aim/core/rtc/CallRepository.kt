@@ -631,7 +631,7 @@ class CallRepository @Inject constructor(
 
     private suspend fun groupName(groupID: String): String =
         runCatching { sdk.ensureClient().im.groupsInfo(listOf(groupID)).firstOrNull()?.groupName }
-            .getOrNull().orEmpty().ifBlank { groupID }
+            .getOrNull().orEmpty().trim().ifBlank { "群聊" }
 
     suspend fun startSingle(calleeID: String, video: Boolean): Result<Unit> = runCatching {
         AimVoicePlayer.stop()

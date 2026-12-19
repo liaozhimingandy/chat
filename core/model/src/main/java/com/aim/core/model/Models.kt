@@ -71,8 +71,6 @@ data class ConversationItem(
     val previewTime: Long = 0,
     val failed: Boolean = false,
     val memberNames: List<String> = emptyList(),
-    // 群成员数：来自群信息的运行时计算值，不写进群名、不持久化
-    val memberCount: Int = 0,
 )
 
 data class Friend(
@@ -119,7 +117,8 @@ data class GroupInfo(
     val groupType: Int = 0,
     val status: Int = 0,
 ) {
-    val displayName: String get() = groupName.ifBlank { groupID }
+    // 群名允许为空：对外统一显示「群聊」，群 ID 只用于内部通信，绝不作为展示名
+    val displayName: String get() = groupName.trim().ifBlank { "群聊" }
 }
 
 data class GroupMember(
