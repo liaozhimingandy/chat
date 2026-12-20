@@ -74,12 +74,18 @@ private fun avatarColor(name: String): Color {
     return avatarPalette[(name.hashCode() and 0x7fffffff) % avatarPalette.size]
 }
 
+/**
+ * 未上传头像时的默认头像文字：昵称前两个字（微信同款）。
+ * 英文名取前两个单词的首字母，例如 "John Smith" -> "JS"。
+ */
 private fun initials(name: String): String {
     val trimmed = name.trim()
     if (trimmed.isEmpty()) return "?"
-    val first = trimmed.first()
-    return if (first.code in 0x4E00..0x9FFF) first.toString()
-    else trimmed.split(Regex("\\s+")).take(2).joinToString("") { it.take(1) }.uppercase().ifBlank { "?" }
+    val words = trimmed.split(Regex("\\s+")).filter { it.isNotBlank() }
+    if (words.size >= 2) {
+        return (words[0].take(1) + words[1].take(1)).uppercase()
+    }
+    return trimmed.take(2).uppercase()
 }
 
 @Composable
@@ -96,6 +102,7 @@ fun AimAvatar(
         val imageModel = if (rawUrl.isBlank()) "" else {
             com.aim.core.common.MediaUrl.resolve(rawUrl, com.aim.core.common.AimRuntimeConfig.mediaBaseUrl)
         }
+        val avatarText = initials(name)
         Surface(
             modifier = Modifier.fillMaxSize().clip(shape),
             shape = shape,
@@ -103,10 +110,11 @@ fun AimAvatar(
         ) {
             Box(contentAlignment = Alignment.Center) {
                 Text(
-                    text = initials(name),
+                    text = avatarText,
                     color = Color.White,
                     fontWeight = FontWeight.SemiBold,
-                    fontSize = (size.value * 0.36f).sp,
+                    fontSize = (size.value * if (avatarText.length > 1) 0.30f else 0.38f).sp,
+                    maxLines = 1,
                 )
                 if (imageModel.isNotBlank()) {
                     AsyncImage(

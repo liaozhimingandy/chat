@@ -61,6 +61,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import com.aim.core.common.AimFormat
+import com.aim.core.common.PinyinSort
 import com.aim.core.design.components.AimAvatar
 import com.aim.core.design.components.AimBannerTone
 import com.aim.core.design.components.AimCenteredTopBar
@@ -137,13 +138,12 @@ fun ContactsScreen(
             s.contacts.friends.forEach { add(ContactEntry(displayName = it.displayName, pinned = it.isPinned, friend = it)) }
         }.sortedWith(
             compareByDescending<ContactEntry> { it.pinned }
-                .thenBy { letterOf(it.displayName) }
-                .thenBy { it.displayName },
+                .thenComparator { a, b -> PinyinSort.compare(a.displayName, b.displayName) },
         )
         buildList {
             var last = ""
             entries.forEach { entry ->
-                val letter = letterOf(entry.displayName)
+                val letter = PinyinSort.initialOf(entry.displayName).toString()
                 if (letter != last) { add(FriendListRow.Header(letter)); last = letter }
                 when {
                     entry.self != null -> add(FriendListRow.Self(entry.self))
@@ -511,8 +511,3 @@ private fun FriendRow(friend: Friend, onClick: () -> Unit) {
     }
 }
 
-private fun letterOf(name: String): String {
-    val c = name.trim().firstOrNull() ?: return "#"
-    if (c.code in 0x4E00..0x9FFF) return "#"
-    return if (c.isLetter()) c.uppercaseChar().toString() else "#"
-}

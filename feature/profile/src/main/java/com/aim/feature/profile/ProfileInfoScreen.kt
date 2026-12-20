@@ -1,8 +1,10 @@
 package com.aim.feature.profile
 
+import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -11,15 +13,19 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -29,11 +35,14 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
+import coil.compose.AsyncImage
 import com.aim.core.design.components.AimAvatar
 import com.aim.core.design.components.AimBannerTone
 import com.aim.core.design.components.AimInfoBanner
@@ -41,6 +50,7 @@ import com.aim.core.design.components.AimPrimaryButton
 import com.aim.core.design.components.AimSectionCard
 import com.aim.core.design.components.AimTextField
 import com.aim.core.design.components.AimTopBar
+import com.aim.core.design.theme.AimShapes
 import com.aim.core.sdk.SessionState
 
 @Composable
@@ -54,6 +64,8 @@ fun ProfileInfoScreen(
     val clipboard = LocalClipboardManager.current
     var nickname by remember(user?.userID) { mutableStateOf(user?.nickname.orEmpty()) }
     var faceURL by remember(user?.userID) { mutableStateOf(user?.faceURL.orEmpty()) }
+    // 选中的本地图片先进入预览，确认后才上传替换
+    var pendingAvatar by remember { mutableStateOf<Uri?>(null) }
     LaunchedEffect(user?.nickname) {
         if (!user?.nickname.isNullOrBlank()) nickname = user?.nickname.orEmpty()
     }
@@ -61,7 +73,10 @@ fun ProfileInfoScreen(
         if (!user?.faceURL.isNullOrBlank()) faceURL = user?.faceURL.orEmpty()
     }
     val avatarPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
-        if (uri != null) viewModel.uploadAvatar(uri)
+        if (uri != null) pendingAvatar = uri
+    }
+    val pickAvatar = {
+        avatarPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
     }
 
     Column(Modifier.fillMaxSize().imePadding()) {
@@ -77,7 +92,12 @@ fun ProfileInfoScreen(
             }
             AimSectionCard {
                 Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(vertical = 4.dp)) {
-                    AimAvatar(nickname.ifBlank { user?.displayName ?: "用户" }, faceURL.ifBlank { null }, size = 64.dp)
+                    AimAvatar(
+                        name = nickname.ifBlank { user?.displayName ?: "用户" },
+                        url = faceURL.ifBlank { null },
+                        size = 64.dp,
+                        modifier = Modifier.clip(CircleShape).clickable(enabled = !s.busy) { pickAvatar() },
+                    )
                     Spacer(Modifier.width(14.dp))
                     Column(Modifier.weight(1f)) {
                         Text(nickname.ifBlank { "未设置昵称" }, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
@@ -102,33 +122,68 @@ fun ProfileInfoScreen(
                     }
                 }
                 Spacer(Modifier.height(14.dp))
-                Text("昵称与公开头像地址", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text("昵称", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 Spacer(Modifier.height(6.dp))
                 AimTextField(nickname, { nickname = it }, label = "昵称", placeholder = "输入显示名称")
-                Spacer(Modifier.height(10.dp))
-                AimTextField(faceURL, { faceURL = it }, label = "头像地址", placeholder = "https://…（可选）")
                 Spacer(Modifier.height(6.dp))
-                Text("头像地址留空时使用昵称首字作为头像。", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(
+                    "未上传头像时，默认显示昵称前两个字。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
             }
             Spacer(Modifier.height(16.dp))
             AimPrimaryButton(
-                    text = if (s.busy) "处理中…" else "从相册更换头像",
-                    onClick = {
-                        avatarPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
-                    },
-                    enabled = !s.busy,
-                    loading = false,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                Spacer(Modifier.height(10.dp))
-                AimPrimaryButton(
-                    text = if (s.busy) "保存中…" else "保存资料",
-                    onClick = { viewModel.updateProfile(nickname.trim(), faceURL.trim()) },
-                    enabled = nickname.isNotBlank() && !s.busy,
-                    loading = s.busy,
-                    modifier = Modifier.fillMaxWidth(),
-                )
+                text = if (s.busy) "处理中…" else "更换头像",
+                onClick = pickAvatar,
+                enabled = !s.busy,
+                loading = false,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Spacer(Modifier.height(10.dp))
+            AimPrimaryButton(
+                text = if (s.busy) "保存中…" else "保存资料",
+                onClick = { viewModel.updateProfile(nickname.trim(), faceURL.trim()) },
+                enabled = nickname.isNotBlank() && !s.busy,
+                loading = s.busy,
+                modifier = Modifier.fillMaxWidth(),
+            )
             Spacer(Modifier.height(24.dp))
         }
+    }
+
+    pendingAvatar?.let { uri ->
+        AlertDialog(
+            onDismissRequest = { pendingAvatar = null },
+            title = { Text("头像预览") },
+            text = {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    AsyncImage(
+                        model = uri,
+                        contentDescription = "新头像预览",
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.size(148.dp).clip(CircleShape),
+                    )
+                    Spacer(Modifier.height(12.dp))
+                    Text(
+                        "确认后才会替换当前头像",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    val picked = uri
+                    pendingAvatar = null
+                    viewModel.uploadAvatar(picked)
+                }) { Text("使用") }
+            },
+            dismissButton = { TextButton(onClick = { pendingAvatar = null }) { Text("取消") } },
+            shape = AimShapes.lg,
+        )
     }
 }

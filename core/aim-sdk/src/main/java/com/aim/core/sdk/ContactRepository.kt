@@ -71,7 +71,10 @@ class ContactRepository @Inject constructor(
             val client = sdk.ensureClient()
             val friends = client.im.friends()
                 .map { it.toAppModel() }
-                .sortedWith(compareByDescending<Friend> { it.isPinned }.thenBy { it.displayName.uppercase() })
+                .sortedWith(
+                    compareByDescending<Friend> { it.isPinned }
+                        .thenComparator { a, b -> com.aim.core.common.PinyinSort.compare(a.displayName, b.displayName) },
+                )
             val requests = client.im.friendApplications().map { it.toAppModel() }
             val blacklist = client.im.blacklist().map { it.toAppModel() }
             if (sdk.currentUserID() != uid) return
