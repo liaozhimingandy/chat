@@ -56,13 +56,21 @@ class AuthRepository @Inject constructor(
     /** 同一时刻只允许一个刷新请求，避免 TOKEN_EXPIRED 事件风暴把 Refresh Token 轮换用旧。 */
     private val refreshMutex = Mutex()
 
+    /** Token 失效自动恢复的频次保护：窗口内最多恢复 [MAX_TOKEN_RECOVER] 次。 */
+    private var tokenRecoverCount = 0
+    private var tokenRecoverWindowStart = 0L
+
+    /** 会话代际：登出/被踢/失效恢复接管时 +1，用于作废仍在途的登录写回，避免旧会话把登录页顶掉。 */
+    private val sessionEpoch = java.util.concurrent.atomic.AtomicLong(0)
+
     init {
         scope.launch {
             sdk.events.collect { event ->
                 when (event) {
                     is AimSdkEvent.Connection -> when (event.state) {
                         SdkConnectionState.KICKED -> onKickedOffline()
-                        SdkConnectionState.TOKEN_EXPIRED -> onTokenExpired()
+                        // 恢复过程要等网络刷新 Token，单独起协程，避免阻塞事件收集
+                        SdkConnectionState.TOKEN_EXPIRED -> scope.launch { onTokenExpired() }
                         else -> Unit
                     }
                     is AimSdkEvent.User -> if (event.type == "im.user.self_updated") refreshSelf()
@@ -114,7 +122,9 @@ class AuthRepository @Inject constructor(
                 runCatching { withTimeoutOrNull(4_000) { sdk.logout() } }
                 if (err.code == AimError.AUTH || err.code == 1507 || err.code == 1506) {
                     vault.remove(candidate.userID)
-                    lastError = "已保存的登录已失效：${err.message}"
+                    // 后台的 token 失效恢复可能已经接管并给出了更明确的原因（如「登录已过期，请重新登录」）
+                    val handled = _state.value as? SessionState.SignedOut
+                    lastError = handled?.error ?: "已保存的登录已失效：${err.message}"
                     continue
                 }
                 // 网络/服务端瞬时错误：保持登录态并提示重连，绝不把用户退回登录页。
@@ -201,6 +211,7 @@ class AuthRepository @Inject constructor(
      */
     private suspend fun completeLogin(hint: AimUser, token: String, refreshToken: String = "", deviceId: String = ""): AimUser {
         val uid = hint.userID
+        val epoch = sessionEpoch.get()
         withTimeout(30_000) { sdk.login(uid, token) }
         // Cold-start profile fetch can return empty/fail before user sync completes. Login itself has
         // succeeded, so fall back to the saved identity instead of dropping the user back to AuthScreen;
@@ -209,6 +220,9 @@ class AuthRepository @Inject constructor(
             withTimeoutOrNull(6_000) { fetchUser(uid) }
         }.getOrNull()
         val user = fetched ?: hint.copy(nickname = hint.nickname.ifBlank { uid })
+        // 登录过程中会话已被登出 / 被踢 / token 失效恢复接管：这次登录的结果作废，
+        // 不能把旧会话重新写回 vault 和登录态（否则会出现「SDK 已失效但界面还停在主页面」）。
+        if (sessionEpoch.get() != epoch) throw AimError(AimError.AUTH, "登录状态已失效，请重新登录")
         val session = AppSession(
             userID = user.userID,
             token = token,
@@ -295,6 +309,7 @@ class AuthRepository @Inject constructor(
         authApi.revokeDevice(cfg.apiUrl, current.session.token, deviceId)
         // 撤销的正是当前设备：本地会话立即失效，不再尝试刷新。
         if (deviceId == current.session.deviceId) {
+            sessionEpoch.incrementAndGet()
             runCatching { sdk.logout() }
             vault.remove(current.user.userID)
             _state.value = SessionState.SignedOut(vault.sessions(), "当前设备已退出登录")
@@ -305,6 +320,7 @@ class AuthRepository @Inject constructor(
         val current = _state.value as? SessionState.SignedIn ?: throw AimError(AimError.AUTH, "未登录")
         val cfg = settings.serverConfigOnce()
         val revoked = authApi.logoutAll(cfg.apiUrl, current.session.token)
+        sessionEpoch.incrementAndGet()
         runCatching { sdk.logout() }
         vault.remove(current.user.userID)
         _state.value = SessionState.SignedOut(vault.sessions(), "已退出全部设备")
@@ -382,6 +398,7 @@ class AuthRepository @Inject constructor(
 
     suspend fun logout() {
         val current = _state.value as? SessionState.SignedIn
+        sessionEpoch.incrementAndGet()
         try {
             sdk.logout()
         } finally {
@@ -428,9 +445,12 @@ class AuthRepository @Inject constructor(
 
     private suspend fun refreshSelf() {
         val current = _state.value as? SessionState.SignedIn ?: return
+        val epoch = sessionEpoch.get()
         runCatching { fetchUser(current.user.userID) }
             .onSuccess { user ->
                 if (user == null) return@onSuccess
+                // 资料回写期间会话可能已被登出 / token 失效恢复接管：不能把旧会话写回去
+                if (sessionEpoch.get() != epoch) return@onSuccess
                 val session = current.session.copy(nickname = user.nickname, faceURL = user.faceURL)
                 runCatching { vault.upsert(session, makeActive = true) }
                 _state.value = current.copy(user = user, session = session, error = null)
@@ -439,23 +459,116 @@ class AuthRepository @Inject constructor(
 
     private suspend fun onKickedOffline() {
         val current = _state.value as? SessionState.SignedIn ?: return
+        sessionEpoch.incrementAndGet()
         runCatching { sdk.logout() }
         vault.remove(current.user.userID)
         _state.value = SessionState.SignedOut(vault.sessions(), "账号已在其他设备登录，请重新登录")
     }
 
-    /** AIM Access Token 过期：先用 AIM Refresh Token 自动续期，刷新失败才要求重新登录。 */
+    /**
+     * AIM Access Token 过期 / 失效（网关握手或接口返回 1501/1502/1505/1507 等）。
+     *
+     * Go SDK 收到这类错误后会在内部自行登出：关闭本地 SQLite（aim.db）、重置 IM 资源，
+     * 旧的 native Client 生命周期却仍停留在「已登录」，既不能再次 login 也没有重开数据库。
+     * 之前这里只调用 setToken() 续期，SDK 实际上已经登出，界面却留在消息页继续读已关闭的
+     * SQLite，于是「登录态失效」被表现成了 “sql: database is closed” 的 SQL 报错。
+     *
+     * 现在的处理：
+     * 1. 用本地 Refresh Token 换新 Token（服务端同时轮换 Refresh Token）；
+     * 2. 丢弃已失效的 native Client，用新 Token 重新登录（重新打开本地库、恢复长连接），
+     *    成功后页面不变、用户无感；
+     * 3. Refresh Token 也不可用时才回到登录页并给出明确原因；
+     *    网络类错误保留本地会话，下次冷启动仍可自动恢复。
+     */
     private suspend fun onTokenExpired() {
-        val current = _state.value as? SessionState.SignedIn ?: return
-        if (refreshAimToken().isSuccess) return
-        val refreshed = vault.sessions().firstOrNull { it.userID == current.user.userID }
-        if (refreshed != null && refreshed.refreshToken.isNotBlank()) {
-            // 刷新失败可能只是网络问题：保持登录态并提示，不把用户直接踢回登录页。
-            _state.value = current.copy(error = "Token 刷新失败，请检查网络")
-            return
+        // 同一时刻只跑一次恢复：网关拒连时可能连续发出多次 token 失效事件
+        if (!refreshMutex.tryLock()) return
+        try {
+            val current = _state.value as? SessionState.SignedIn ?: return
+            val uid = current.user.userID
+            val now = System.currentTimeMillis()
+            if (now - tokenRecoverWindowStart > TOKEN_RECOVER_WINDOW_MS) {
+                tokenRecoverWindowStart = now
+                tokenRecoverCount = 0
+            }
+            android.util.Log.i("AuthRepo", "token expired uid=$uid recoverCount=$tokenRecoverCount")
+            if (tokenRecoverCount >= MAX_TOKEN_RECOVER) {
+                // 连续恢复后又被判定失效（服务端持续拒绝）：不再「恢复→失效」死循环，回到登录页
+                android.util.Log.w("AuthRepo", "token recover gave up uid=$uid")
+                abandonSession(uid, "登录已过期，请重新登录", keepSaved = false)
+                return
+            }
+            tokenRecoverCount++
+
+            val saved = vault.sessions().firstOrNull { it.userID == uid }
+            val refreshToken = saved?.refreshToken.orEmpty()
+            val deviceId = saved?.deviceId?.ifBlank { device.deviceId() } ?: device.deviceId()
+            if (refreshToken.isBlank()) {
+                android.util.Log.w("AuthRepo", "token recover failed uid=$uid reason=no_refresh_token")
+                abandonSession(uid, "登录已过期，请重新登录", keepSaved = false)
+                return
+            }
+            val recovered = runCatching {
+                val tokens = refreshTokenWithRetry(refreshToken, deviceId)
+                // Go SDK 已自行登出并关闭本地 SQLite，旧 Client 不能复用：
+                // 丢弃后重新创建干净的 Client，用新 Token 重新登录（重新打开本地库、恢复长连接）。
+                sdk.resetForRelogin()
+                completeLogin(
+                    current.user,
+                    tokens.accessToken,
+                    refreshToken = tokens.refreshToken.ifBlank { refreshToken },
+                    deviceId = tokens.deviceID.ifBlank { saved?.deviceId.orEmpty() }.ifBlank { deviceId },
+                )
+            }
+            recovered.onSuccess {
+                android.util.Log.i("AuthRepo", "token recovered uid=$uid")
+            }.onFailure { e ->
+                val err = sdk.mapError(e)
+                android.util.Log.w("AuthRepo", "token recover failed uid=$uid code=${err.code} msg=${err.message}", e)
+                if (isTransientError(err)) {
+                    // 网络类错误：Refresh Token 未必真的失效，保留本地会话，下次冷启动仍可自动恢复
+                    abandonSession(uid, "网络异常，登录状态已失效，请检查网络后重新登录", keepSaved = true)
+                } else {
+                    abandonSession(uid, "登录已过期，请重新登录", keepSaved = false)
+                }
+            }
+        } finally {
+            refreshMutex.unlock()
         }
-        runCatching { sdk.logout() }
-        vault.remove(current.user.userID)
-        _state.value = SessionState.SignedOut(vault.sessions(), "登录已过期，请重新登录")
+    }
+
+    /** 当前会话已不可恢复：丢弃失效的 SDK 客户端并回到登录页（绝不清理本地聊天数据库）。 */
+    private suspend fun abandonSession(uid: String, message: String, keepSaved: Boolean) {
+        sessionEpoch.incrementAndGet()
+        runCatching { sdk.resetForRelogin() }
+        if (!keepSaved) vault.remove(uid)
+        _state.value = SessionState.SignedOut(vault.sessions(), message)
+    }
+
+    /** 用 Refresh Token 换新 Token；网络类错误重试一次，认证类错误立即失败。 */
+    private suspend fun refreshTokenWithRetry(refreshToken: String, deviceId: String): AimTokens {
+        var last: Throwable? = null
+        for (attempt in 0 until 2) {
+            try {
+                val cfg = settings.serverConfigOnce()
+                val tokens = authApi.refresh(cfg.apiUrl, refreshToken, deviceId)
+                if (tokens.accessToken.isBlank()) throw AimError(AimError.AUTH, "刷新未返回新的 Access Token")
+                return tokens
+            } catch (e: Throwable) {
+                last = e
+                if (attempt == 1 || !isTransientError(sdk.mapError(e))) throw e
+                kotlinx.coroutines.delay(1_500)
+            }
+        }
+        throw last ?: AimError(AimError.NETWORK, "刷新登录态失败")
+    }
+
+    private fun isTransientError(err: AimError): Boolean =
+        err.kind == "network" || err.code == AimError.NETWORK || err.retryable
+
+    private companion object {
+        /** 短时间内允许的 token 自动恢复次数：防止服务端持续拒绝时无限「恢复→失效」循环 */
+        const val MAX_TOKEN_RECOVER = 3
+        const val TOKEN_RECOVER_WINDOW_MS = 60_000L
     }
 }

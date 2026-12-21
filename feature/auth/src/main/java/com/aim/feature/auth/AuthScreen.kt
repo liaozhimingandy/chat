@@ -161,12 +161,17 @@ fun AuthScreen(
                 AimLoading("正在恢复登录状态…", modifier = Modifier.height(120.dp))
             } else {
                 val sessionError = (state.session as? SessionState.SignedOut)?.error
-                (form.message ?: sessionError)?.let { msg ->
+                val fromForm = form.message != null
+                val message = form.message ?: sessionError
+                if (message != null) {
                     AimInfoBanner(
-                        msg,
+                        message,
                         tone = com.aim.core.design.components.AimBannerTone.ERROR,
                         actionLabel = "关闭",
                         onAction = viewModel::clearMessage,
+                        // 表单的一次性提示按统一时长自动收起；但「为什么被退回登录页」（如登录已过期、
+                        // 账号在其他设备登录）需要让用户看清，保持显示直到手动关闭或重新登录。
+                        autoDismissMs = if (fromForm) com.aim.core.common.AimHints.durationMs else 0,
                         modifier = Modifier.fillMaxWidth(),
                     )
                     Spacer(Modifier.height(12.dp))

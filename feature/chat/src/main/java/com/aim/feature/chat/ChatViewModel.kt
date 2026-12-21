@@ -278,6 +278,13 @@ class ChatViewModel @Inject constructor(
                             }
                         }
                     }
+                    is AimSdkEvent.Lifecycle -> {
+                        // Token 过期/失效后在后台自动续期并重新登录成功：把当前会话重新加载一遍，
+                        // 避免恢复前打开聊天页时读不到数据而停在错误/空白状态
+                        if (event.type == "sdk.login") {
+                            viewModelScope.launch { loadInfoAndHistory() }
+                        }
+                    }
                     else -> Unit
                 }
             }

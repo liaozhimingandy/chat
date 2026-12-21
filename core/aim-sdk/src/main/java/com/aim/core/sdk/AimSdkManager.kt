@@ -232,6 +232,38 @@ class AimSdkManager @Inject constructor(
         eventAdapter.updateConnectionState(SdkConnectionState.CLOSED)
     }
 
+    /**
+     * Token 失效后的「快速重建」：丢弃已经被 Go SDK 自行登出的 native Client，让下一次 [login]
+     * 能重新创建干净的 Client 并重新打开本地 SQLite。
+     *
+     * Go SDK 收到 1501/1502/1505/1507 等 token 错误时会自行 logout：关闭 aim.db、重置 IM 资源、
+     * loginStatus 回到未登录；但 native Client 的生命周期状态仍停留在「已登录」，直接再次 login
+     * 会被拒绝（already logged in），只调用 setToken() 更不会重开数据库或恢复长连接。
+     * 而旧 Client 的 logout()/close() 又会等待已经停止的长连接回包而阻塞到 20 秒超时，
+     * 所以这里不走那条慢路径：直接解绑旧 Client，后台异步 close 释放原生资源
+     * （每个 Client 持有独立的 LoginMgr 与数据库句柄，不影响新建的 Client）。
+     */
+    suspend fun resetForRelogin() = clientMutex.withLock {
+        loginUserID = ""
+        _identity.value = null
+        eventAdapter.detach()
+        val old: AIMClient?
+        val engine: AIMMediaEngine?
+        synchronized(stateLock) {
+            old = client
+            engine = mediaEngine
+            lifecycle?.let { lc -> runCatching { lc.uninstall() } }
+            lifecycle = null
+            mediaEngine = null
+            client = null
+        }
+        engine?.let { runCatching { it.release() } }
+        eventAdapter.updateConnectionState(SdkConnectionState.CLOSED)
+        if (old != null) {
+            scope.launch(Dispatchers.IO) { runCatching { withTimeout(30_000) { old.close() } } }
+        }
+    }
+
     suspend fun setToken(token: String, expiresAt: Long = 0) {
         ensureClient().setToken(token, expiresAt)
     }
@@ -380,6 +412,11 @@ class AimSdkManager @Inject constructor(
                 "当前没有进行中的通话"
             e.message.contains("device is not authorized", ignoreCase = true) ->
                 "当前设备未获准接入该通话"
+            // 登录态失效后 SDK 已自行登出并关闭本地 SQLite：不能再把 “sql: database is closed”
+            // 这类底层报错直接抛给用户，统一提示为登录态失效。
+            e.message.contains("database is closed", ignoreCase = true) ||
+                e.message.contains("not logged in", ignoreCase = true) ->
+                "登录状态已失效，请重新登录"
             else -> e.message.ifBlank { "AIM 错误 ${e.code}" }
         }
     }
