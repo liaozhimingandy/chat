@@ -76,6 +76,8 @@ class AuthRepository @Inject constructor(
 
     suspend fun bootstrap() {
         val all = vault.sessions()
+        // 冷启动排障用：能看到是「没有本地会话」还是「SDK 登录失败」
+        android.util.Log.i("AimBoot", "bootstrap sessions=${all.size}")
         if (all.isEmpty()) {
             _state.value = SessionState.SignedOut(emptyList())
             return
@@ -104,9 +106,11 @@ class AuthRepository @Inject constructor(
                     refreshToken = ready.refreshToken,
                     deviceId = ready.deviceId,
                 )
+                android.util.Log.i("AimBoot", "login ok uid=${ready.userID} sdkUser=${sdk.currentUserID()}")
                 return
             } catch (e: Throwable) {
                 val err = sdk.mapError(e)
+                android.util.Log.w("AimBoot", "login failed uid=${candidate.userID} code=${err.code} msg=${err.message}", e)
                 runCatching { withTimeoutOrNull(4_000) { sdk.logout() } }
                 if (err.code == AimError.AUTH || err.code == 1507 || err.code == 1506) {
                     vault.remove(candidate.userID)

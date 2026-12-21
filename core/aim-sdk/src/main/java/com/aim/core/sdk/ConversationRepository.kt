@@ -59,6 +59,8 @@ class ConversationRepository @Inject constructor(
 
     private data class RevokedMark(val time: Long, val ids: Set<String>)
     private var localStateUser: String = ""
+    /** 首屏（列表为空）读取失败的自动重试次数：断网冷启动时等 SDK 登录完成，成功后清零 */
+    private var retryCount: Int = 0
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val refreshMutex = Mutex()
     private val _state = MutableStateFlow(ConversationsState())
@@ -269,6 +271,7 @@ class ConversationRepository @Inject constructor(
             // Account switch/logout can happen while this request is in flight; never publish the
             // previous account's conversations after the session has moved on.
             if (sdk.currentUserID() != uid) return@withLock
+            retryCount = 0
             _state.value = ConversationsState(
                 loading = false, refreshing = false, error = null, items = merged,
                 totalUnread = merged.sumOf { it.unreadCount },
@@ -290,10 +293,28 @@ class ConversationRepository @Inject constructor(
                 )
             }
         } catch (e: Throwable) {
-            if (sdk.currentUserID() != uid) return@withLock
-            val err = sdk.mapError(e)
-            // 读不到（未登录 / SDK 尚未打开本地库）时保留上一次列表，只给一个可重试的提示
-            _state.value = _state.value.copy(loading = false, refreshing = false, error = err.message)
+            val current = sdk.currentUserID()
+            // 账号已经换掉：这一轮的结果没意义，直接丢弃
+            if (current.isNotBlank() && current != uid) return@withLock
+            // 首屏还没有任何内容时不弹错误块：冷启动离线时 SDK 正在登录/打开本地库，
+            // 稍等一下就能从 aim.db 读出来，界面上只保持「加载中」，避免「网络错误」吓人。
+            if (_state.value.items.isEmpty() && retryCount < MAX_FIRST_LOAD_RETRIES) {
+                retryCount++
+                _state.value = _state.value.copy(loading = true, refreshing = false, error = null)
+                scheduleRetry()
+                return@withLock
+            }
+            // 已经有列表（或重试用尽）：保留上一次列表，只给一个可重试的提示
+            _state.value = _state.value.copy(loading = false, refreshing = false, error = sdk.mapError(e).message)
+        }
+    }
+
+    /** 首屏（列表为空）读取失败后的自动重试：断网冷启动要等 SDK 登录完成后才能读本地库。 */
+    private fun scheduleRetry() {
+        val wait = RETRY_DELAY_MS * retryCount
+        scope.launch {
+            delay(wait)
+            runCatching { refresh() }
         }
     }
 
@@ -481,5 +502,12 @@ class ConversationRepository @Inject constructor(
     private fun updateItem(conversationID: String, transform: (ConversationItem) -> ConversationItem) {
         val items = _state.value.items.map { if (it.conversationID == conversationID) transform(it) else it }
         _state.value = _state.value.copy(items = items, totalUnread = items.sumOf { it.unreadCount })
+    }
+
+    private companion object {
+        /** 首屏读取失败后的自动重试次数：断网冷启动要等 SDK 完成“本地优先”登录后才能读 aim.db */
+        const val MAX_FIRST_LOAD_RETRIES = 8
+        /** 重试间隔基数（毫秒），按次数线性放大：0.9s、1.8s、2.7s… 总计约 30 秒 */
+        const val RETRY_DELAY_MS = 900L
     }
 }
