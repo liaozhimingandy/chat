@@ -20,6 +20,7 @@ import com.aim.core.sdk.event.AimSdkEventAdapter
 import com.aim.core.sdk.event.AimUserListener
 import com.aim.core.storage.AimSdkStorageConfig
 import com.aim.core.storage.DeviceIdProvider
+import com.aim.core.storage.JwtUtils
 import com.aim.core.storage.SettingsStore
 import dagger.hilt.android.qualifiers.ApplicationContext
 import im.aim.sdk.AIMClient
@@ -75,6 +76,16 @@ class AimSdkManager @Inject constructor(
     private var mediaEngine: AIMMediaEngine? = null
     private var lifecycle: AIMLifecycle? = null
     private var loginUserID: String = ""
+
+    /**
+     * 创建 native 客户端时使用的平台号。
+     *
+     * msggateway 会校验 WebSocket 请求里的 platformID 与 AIM Token 的 PlatformID claim 完全相等，
+     * 不一致直接返回 `1502 TokenInvalidError token platform X != platformID Y`；SDK 收到 1502 会
+     * 判定登录态失效并自动 logout，连带关闭本地 SQLite（消息页表现为 “database is closed”）。
+     * 所以这里以 token 的 claim 为准（android=2 / ios=1 / web=5），缺省回退 Android。
+     */
+    private var clientPlatformID: Int = ANDROID_PLATFORM_ID
 
     val connectionState: StateFlow<SdkConnectionState> get() = eventAdapter.connectionState
 
@@ -151,7 +162,11 @@ class AimSdkManager @Inject constructor(
         val config = AIMConfig(
             apiUrl = cfg.apiUrl,
             wsUrl = cfg.wsUrl,
-            platformID = 5,
+            // 平台号必须与服务端签发 AIM Token 时写入的 claims 一致（android=2、ios=1、web=5），
+            // 否则 msggateway 会以 `1502 TokenInvalidError token platform 2 != platformID 5`
+            // 拒绝 WebSocket 握手，SDK 随即判定 token 失效并自动 logout（连带关闭本地 SQLite，
+            // 表现为消息页 “database is closed”）。历史上这里误填了 Web 的 5。
+            platformID = clientPlatformID,
             systemType = "Android",
             deviceID = deviceIdProvider.deviceId(),
             dataDir = storageConfig.dataDir(),
@@ -176,6 +191,7 @@ class AimSdkManager @Inject constructor(
     }
 
     suspend fun login(userID: String, token: String): AIMIdentity {
+        alignPlatformWith(token)
         val c = ensureClient()
         eventAdapter.setAccount(userID)
         return try {
@@ -218,6 +234,19 @@ class AimSdkManager @Inject constructor(
 
     suspend fun setToken(token: String, expiresAt: Long = 0) {
         ensureClient().setToken(token, expiresAt)
+    }
+
+    /**
+     * 让 native 客户端的平台号与即将使用的 Token 对齐。
+     *
+     * AIMConfig 只在创建客户端时生效，平台号变化必须重建客户端；否则 web/其它平台的
+     * 开发 Token 在移动端登录会被网关判为 platform 不匹配而直接失效。
+     */
+    private suspend fun alignPlatformWith(token: String) {
+        val pid = JwtUtils.platformId(token).takeIf { it > 0 } ?: ANDROID_PLATFORM_ID
+        if (pid == clientPlatformID) return
+        if (client != null) runCatching { logout() }
+        clientPlatformID = pid
     }
 
     fun mapSdkError(
@@ -353,6 +382,11 @@ class AimSdkManager @Inject constructor(
                 "当前设备未获准接入该通话"
             else -> e.message.ifBlank { "AIM 错误 ${e.code}" }
         }
+    }
+
+    private companion object {
+        /** Android 平台号，与 aim-protocol 的 constant.AndroidPlatformID 及服务端签发规则一致。 */
+        const val ANDROID_PLATFORM_ID = 2
     }
 }
 

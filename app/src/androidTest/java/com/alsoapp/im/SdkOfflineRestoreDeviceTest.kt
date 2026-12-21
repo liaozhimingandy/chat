@@ -34,7 +34,8 @@ class SdkOfflineRestoreDeviceTest {
         val cfg = AIMConfig(
             apiUrl = "http://192.168.0.105:10002",
             wsUrl = "ws://192.168.0.105:10001",
-            platformID = 5,
+            // Android 平台号固定 2，必须与服务端 token claims 一致，否则网关拒绝 ws 握手。
+            platformID = 2,
             systemType = "Android",
             deviceID = "offline-restore",
             dataDir = ctx.filesDir.absolutePath,
