@@ -20,6 +20,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.Sync
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -47,6 +48,7 @@ import com.aim.core.design.components.AimAvatar
 import com.aim.core.design.components.AimBannerTone
 import com.aim.core.design.components.AimInfoBanner
 import com.aim.core.design.components.AimPrimaryButton
+import com.aim.core.design.components.AimSecondaryButton
 import com.aim.core.design.components.AimSectionCard
 import com.aim.core.design.components.AimTextField
 import com.aim.core.design.components.AimTopBar
@@ -146,6 +148,15 @@ fun ProfileInfoScreen(
                 onClick = { viewModel.updateProfile(nickname.trim(), faceURL.trim()) },
                 enabled = nickname.isNotBlank() && !s.busy,
                 loading = s.busy,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Spacer(Modifier.height(10.dp))
+            // 把账户中心（Logto）里的昵称、头像同步到 AIM，覆盖当前已填内容
+            AimSecondaryButton(
+                text = if (s.busy) "同步中…" else "从账户中心同步资料",
+                onClick = { viewModel.syncFromAccountCenter() },
+                enabled = !s.busy,
+                icon = Icons.Rounded.Sync,
                 modifier = Modifier.fillMaxWidth(),
             )
             Spacer(Modifier.height(24.dp))

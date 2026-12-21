@@ -87,6 +87,8 @@ class ConversationsViewModel @Inject constructor(
     fun setQuery(q: String) { query.value = q }
     fun clearMessage() { message.value = null }
     fun refresh() { viewModelScope.launch { repo.refresh() } }
+    /** 用户下拉/点击触发的主动刷新：空列表时也走刷新指示器，不切换成整页 loading */
+    fun manualRefresh() { viewModelScope.launch { repo.refresh(manual = true) } }
     fun refreshFriends() { viewModelScope.launch { contactsRepo.refresh() } }
     fun markRead(id: String) { viewModelScope.launch { runCatching { repo.markRead(id) }.onFailure { message.value = it.message } } }
     fun setPinned(id: String, pinned: Boolean) { viewModelScope.launch { runCatching { repo.setPinned(id, pinned) }.onFailure { message.value = it.message } } }

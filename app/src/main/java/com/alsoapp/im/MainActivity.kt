@@ -463,9 +463,12 @@ private fun MainNavigation(
                 }
             }
             composable("settings/about") {
+                val sdkCoreVersion by viewModel.sdkCoreVersion.collectAsState()
+                LaunchedEffect(Unit) { viewModel.refreshSdkCoreVersion() }
                 AboutScreen(
+                    appName = BuildConfig.AIM_APP_NAME,
                     appVersion = BuildConfig.AIM_APP_VERSION,
-                    appBuild = BuildConfig.VERSION_CODE.toString(),
+                    sdkCoreVersion = sdkCoreVersion,
                     envLabel = BuildConfig.AIM_ENV_LABEL,
                     onBack = { navController.popBackStack() },
                     onOpenTerms = { navController.navigate("settings/legal/terms") },

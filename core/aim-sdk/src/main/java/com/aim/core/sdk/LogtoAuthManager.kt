@@ -41,6 +41,45 @@ class LogtoAuthManager @Inject constructor(
         LogtoClient(logtoConfig, context.applicationContext as Application)
     }
 
+    private val httpClient = okhttp3.OkHttpClient.Builder()
+        .connectTimeout(8, java.util.concurrent.TimeUnit.SECONDS)
+        .readTimeout(8, java.util.concurrent.TimeUnit.SECONDS)
+        .build()
+
+    /**
+     * 读取账户中心（Logto userinfo，`GET /oidc/me`）里的资料：昵称 / 头像等。
+     *
+     * 只有当前设备还保留着 Logto 登录态时才拿得到；返回 null 表示账户中心不可用或未登录，
+     * 调用方按「无可同步资料」处理，不能因此影响 AIM 本身的功能。
+     */
+    suspend fun fetchProfile(): LogtoProfile? {
+        val token = runCatching { accessToken() }.getOrNull()?.takeIf { it.isNotBlank() } ?: return null
+        return withContext(Dispatchers.IO) {
+            runCatching {
+                val url = ENDPOINT.trimEnd('/') + "/oidc/me"
+                val request = okhttp3.Request.Builder()
+                    .url(url)
+                    .header("Authorization", "Bearer $token")
+                    .header("Accept", "application/json")
+                    .get()
+                    .build()
+                httpClient.newCall(request).execute().use { resp ->
+                    val body = resp.body?.string().orEmpty()
+                    if (!resp.isSuccessful) {
+                        android.util.Log.w("LogtoAuth", "userinfo failed status=${resp.code}")
+                        return@runCatching null
+                    }
+                    val profile = LogtoProfileParser.parse(body)
+                    android.util.Log.i(
+                        "LogtoAuth",
+                        "userinfo nickname=${if (profile?.nickname.isNullOrBlank()) "empty" else "ok"} avatar=${if (profile?.avatarUrl.isNullOrBlank()) "empty" else "ok"}",
+                    )
+                    profile
+                }
+            }.onFailure { android.util.Log.w("LogtoAuth", "userinfo error: ${it.message}") }.getOrNull()
+        }
+    }
+
     fun isAuthenticated(): Boolean = runCatching { client.isAuthenticated }.getOrDefault(false)
 
     /**

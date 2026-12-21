@@ -138,6 +138,45 @@ class AimSdkManager @Inject constructor(
     /** Public access to the media engine for RTC track / participant / subscription inspection. */
     fun mediaEngineOrNull(): AIMMediaEngine? = mediaEngine
 
+    private val coreVersionCache = java.util.concurrent.atomic.AtomicReference("")
+
+    /**
+     * SDK Core 版本号，例如 `v26.12.1-beta`（关于页展示，便于排查线上问题）。
+     *
+     * 优先调用 SDK Core native 的 `GetSdkVersion`（反映真正跑在设备上的 .so 版本，与 AAR 编译期常量可能不同），
+     * 失败或返回结构不符合预期时回退到 [im.aim.sdk.AIMProtocol.SDK_VERSION]。
+     */
+    suspend fun sdkCoreVersion(): String {
+        coreVersionCache.get().takeIf { it.isNotBlank() }?.let { return it }
+        val detected = runCatching {
+            val client = ensureClient()
+            val res = withTimeout(2_000) { client.im.invoke("GetSdkVersion", "{}") }
+            extractVersion(res)
+        }.onFailure { android.util.Log.w("AimSdk", "GetSdkVersion failed: ${it.message}") }
+            .getOrNull().orEmpty().ifBlank { FALLBACK_SDK_CORE_VERSION }
+        coreVersionCache.compareAndSet("", detected)
+        android.util.Log.i("AimSdk", "sdkCoreVersion=$detected")
+        return detected
+    }
+
+    /** native 返回结构不固定（字符串 / {result}/{data}/{version}），做宽松提取。 */
+    private fun extractVersion(obj: JSONObject?): String {
+        if (obj == null) return ""
+        val keys = obj.keys()
+        while (keys.hasNext()) {
+            val key = keys.next()
+            val v = obj.opt(key)
+            if (v is String) {
+                val s = v.trim()
+                if (s.isNotEmpty() && s != "{}" && !s.startsWith("{") && !s.startsWith("[")) return s
+            } else if (v is JSONObject) {
+                val nested = extractVersion(v)
+                if (nested.isNotBlank()) return nested
+            }
+        }
+        return ""
+    }
+
     private fun readBundledCaPem(): String? = runCatching {
         val app = context.applicationContext
         val resId = app.resources.getIdentifier("root", "raw", app.packageName)
@@ -421,9 +460,11 @@ class AimSdkManager @Inject constructor(
         }
     }
 
-    private companion object {
+    companion object {
         /** Android 平台号，与 aim-protocol 的 constant.AndroidPlatformID 及服务端签发规则一致。 */
         const val ANDROID_PLATFORM_ID = 2
+        /** AAR 内置的 SDK Core 版本常量：native 版本读不到时兜底展示。 */
+        val FALLBACK_SDK_CORE_VERSION: String get() = im.aim.sdk.AIMProtocol.SDK_VERSION
     }
 }
 

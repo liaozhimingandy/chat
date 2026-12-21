@@ -21,6 +21,7 @@ import androidx.compose.material.icons.rounded.Notifications
 import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material.icons.rounded.Storage
 import androidx.compose.material.icons.rounded.SwapHoriz
+import androidx.compose.material.icons.rounded.Sync
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.VolunteerActivism
 import androidx.compose.material3.AlertDialog
@@ -38,6 +39,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
+import com.aim.core.design.components.AimBannerTone
+import com.aim.core.design.components.AimInfoBanner
 import com.aim.core.design.components.AimSettingItem
 import com.aim.core.design.components.AimSettingsGroup
 import com.aim.core.design.theme.AimShapes
@@ -66,10 +69,22 @@ fun SettingsScreen(
         Column(
             Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 8.dp),
         ) {
+            if (s.notice != null) {
+                AimInfoBanner(s.notice ?: "", tone = AimBannerTone.SUCCESS, actionLabel = "关闭", onAction = viewModel::clearMessage, modifier = Modifier.padding(bottom = 8.dp))
+            }
+            if (s.error != null) {
+                AimInfoBanner(s.error ?: "", tone = AimBannerTone.ERROR, actionLabel = "关闭", onAction = viewModel::clearMessage, modifier = Modifier.padding(bottom = 8.dp))
+            }
             AimSettingsGroup(
                 title = "账号",
                 items = listOf(
                     AimSettingItem(Icons.Rounded.Security, "账号与安全", onClick = onOpenAccount),
+                    AimSettingItem(
+                        icon = Icons.Rounded.Sync,
+                        title = "从账户中心同步资料",
+                        value = if (s.busy) "同步中…" else null,
+                        onClick = { if (!s.busy) viewModel.syncFromAccountCenter() },
+                    ),
                 ),
                 modifier = Modifier.padding(bottom = 18.dp),
             )

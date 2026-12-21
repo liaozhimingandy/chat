@@ -104,10 +104,22 @@ class ProfileViewModel @Inject constructor(
 
     fun refreshAccounts() { accounts.value = runCatching { vault.sessions() }.getOrDefault(emptyList()) }
     fun refreshSdkVersion() {
-        viewModelScope.launch { sdkVersion.value = runCatching { messages.sdkVersion() }.getOrDefault("unknown") }
+        viewModelScope.launch { sdkVersion.value = runCatching { sdk.sdkCoreVersion() }.getOrDefault(com.aim.core.sdk.AimSdkManager.FALLBACK_SDK_CORE_VERSION) }
     }
     fun clearMessage() { notice.value = null; error.value = null }
     fun showNotice(message: String) { error.value = null; notice.value = message }
+
+    /** 从账户中心（Logto）同步昵称 / 头像到 AIM 个人资料（用户主动触发，覆盖式）。 */
+    fun syncFromAccountCenter() {
+        viewModelScope.launch {
+            busy.value = true; notice.value = null; error.value = null
+            auth.syncAccountCenterProfile(force = true)
+                .onSuccess { msg -> notice.value = msg.ifBlank { "已从账户中心同步资料" } }
+                .onFailure { e -> error.value = e.message ?: "从账户中心同步资料失败" }
+            busy.value = false
+            refreshAccounts()
+        }
+    }
 
     private fun runOp(success: String?, block: suspend () -> Result<Unit>) {
         viewModelScope.launch {

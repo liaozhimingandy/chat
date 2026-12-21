@@ -1,8 +1,11 @@
 package com.alsoapp.im
 
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.getValue
@@ -108,6 +111,40 @@ class PullToRefreshDeviceTest {
         rule.waitForIdle()
         Thread.sleep(300)
         assertEquals("非顶部下拉应该交给列表自己滚，不触发刷新", 0, refreshCount)
+    }
+
+    /**
+     * 回归：消息列表为空时（空状态挂在 verticalScroll 里）下拉同样能触发刷新。
+     * 旧实现空列表不在 AimPullToRefresh 内部，没有任何子滚动容器，下拉手势收不到、没反应。
+     */
+    @Test
+    fun 空列表下拉也能触发刷新() {
+        var refreshCount = 0
+        rule.setContent {
+            var refreshing by remember { mutableStateOf(false) }
+            MaterialTheme {
+                AimPullToRefresh(
+                    refreshing = refreshing,
+                    onRefresh = { refreshCount++; refreshing = true },
+                    modifier = Modifier.fillMaxSize(),
+                    canPullDown = { true },
+                ) {
+                    Column(
+                        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).testTag("会话列表"),
+                    ) {
+                        com.aim.core.design.components.AimEmptyState(
+                            title = "还没有会话",
+                            message = "从通讯录选择好友发起聊天，或选择一个好友创建群聊",
+                        )
+                    }
+                }
+            }
+        }
+        rule.onNodeWithTag("会话列表").performTouchInput {
+            swipeDown(startY = top + 20f, endY = top + 760f, durationMillis = 450)
+        }
+        rule.waitUntil(timeoutMillis = 3_000) { refreshCount > 0 }
+        assertEquals("空列表下拉过阈值必须触发一次刷新", 1, refreshCount)
     }
 
     /** 下拉过程中截图，用来核对指示器与列表位移的观感（导出到应用私有目录） */

@@ -18,7 +18,9 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.ChatBubbleOutline
@@ -244,35 +246,54 @@ fun ConversationsScreen(
                     ChatFilter.GROUPS -> state.items.filter { it.isGroup }
                 }
             }
-            when {
-                state.loading && state.items.isEmpty() -> AimLoading("正在加载会话…")
-                state.error != null && state.items.isEmpty() -> AimErrorState(state.error ?: "", onRetry = viewModel::refresh)
-                state.items.isEmpty() -> AimEmptyState(
-                    title = "还没有会话",
-                    message = "从通讯录选择好友发起聊天，或选择一个好友创建群聊",
-                    icon = Icons.Rounded.ChatBubbleOutline,
-                    actionLabel = "发起新聊天",
-                    onAction = {
-                        newChatFilter = ""
-                        viewModel.refreshFriends()
-                        showNewChat = true
-                    },
-                )
-                visibleItems.isEmpty() -> AimEmptyState(
-                    title = if (filter == ChatFilter.UNREAD) "没有未读消息" else "还没有群聊",
-                    message = if (filter == ChatFilter.UNREAD) "所有消息都已读完" else "发起群聊后群会话会显示在这里",
-                    icon = if (filter == ChatFilter.UNREAD) Icons.Rounded.MarkEmailRead else Icons.Rounded.Groups,
-                )
-                // 微信式下拉刷新：顶部下拉露出转圈，松手即刷新会话列表
-                else -> AimPullToRefresh(
-                    refreshing = state.refreshing,
-                    onRefresh = viewModel::refresh,
-                    modifier = Modifier.fillMaxSize(),
-                    canPullDown = {
-                        listState.firstVisibleItemIndex == 0 && listState.firstVisibleItemScrollOffset == 0
-                    },
-                ) {
-                    LazyColumn(
+            // 微信式下拉刷新：整块内容区（含空列表 / 加载失败）都包在刷新容器里。
+            // 刷新容器只监听子级滚动容器的 nestedScroll 事件，所以空状态也必须放在可滚动容器里，
+            // 否则列表为空时根本收不到下拉手势（旧实现空状态在刷新容器之外，下拉没反应）。
+            val canPullDown = if (state.items.isEmpty() || visibleItems.isEmpty()) {
+                { true }
+            } else {
+                { listState.firstVisibleItemIndex == 0 && listState.firstVisibleItemScrollOffset == 0 }
+            }
+            AimPullToRefresh(
+                refreshing = state.refreshing,
+                onRefresh = viewModel::manualRefresh,
+                modifier = Modifier.fillMaxSize(),
+                canPullDown = canPullDown,
+            ) {
+                when {
+                    state.loading && state.items.isEmpty() -> AimLoading("正在加载会话…")
+                    state.error != null && state.items.isEmpty() -> Column(
+                        Modifier.fillMaxSize().verticalScroll(rememberScrollState()),
+                    ) {
+                        AimErrorState(state.error ?: "", onRetry = viewModel::refresh)
+                    }
+                    state.items.isEmpty() -> Column(
+                        Modifier.fillMaxSize().verticalScroll(rememberScrollState()),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                    ) {
+                        AimEmptyState(
+                            title = "还没有会话",
+                            message = "从通讯录选择好友发起聊天，或选择一个好友创建群聊",
+                            icon = Icons.Rounded.ChatBubbleOutline,
+                            actionLabel = "发起新聊天",
+                            onAction = {
+                                newChatFilter = ""
+                                viewModel.refreshFriends()
+                                showNewChat = true
+                            },
+                        )
+                    }
+                    visibleItems.isEmpty() -> Column(
+                        Modifier.fillMaxSize().verticalScroll(rememberScrollState()),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                    ) {
+                        AimEmptyState(
+                            title = if (filter == ChatFilter.UNREAD) "没有未读消息" else "还没有群聊",
+                            message = if (filter == ChatFilter.UNREAD) "所有消息都已读完" else "发起群聊后群会话会显示在这里",
+                            icon = if (filter == ChatFilter.UNREAD) Icons.Rounded.MarkEmailRead else Icons.Rounded.Groups,
+                        )
+                    }
+                    else -> LazyColumn(
                         state = listState,
                         modifier = Modifier.fillMaxSize(),
                         contentPadding = androidx.compose.foundation.layout.PaddingValues(top = 4.dp, bottom = 96.dp),

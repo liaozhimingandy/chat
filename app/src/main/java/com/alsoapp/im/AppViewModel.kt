@@ -29,6 +29,7 @@ class AppViewModel @Inject constructor(
     private val notificationCoordinator: NotificationCoordinator,
     conversations: ConversationRepository,
     private val settings: SettingsStore,
+    private val sdk: com.aim.core.sdk.AimSdkManager,
 ) : ViewModel() {
     init {
         viewModelScope.launch {
@@ -53,6 +54,15 @@ class AppViewModel @Inject constructor(
     val totalUnread: StateFlow<Int> = conversations.state.map { it.totalUnread }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 0)
 
     fun logoutCurrentSession() { viewModelScope.launch { runCatching { auth.logout() } } }
+
+    private val _sdkCoreVersion = kotlinx.coroutines.flow.MutableStateFlow(com.aim.core.sdk.AimSdkManager.FALLBACK_SDK_CORE_VERSION)
+    /** SDK Core 版本号（关于页展示）：先显示 AAR 内置常量，打开关于页时再向 native 查询真实运行版本 */
+    val sdkCoreVersion: StateFlow<String> = _sdkCoreVersion
+    fun refreshSdkCoreVersion() {
+        viewModelScope.launch {
+            _sdkCoreVersion.value = runCatching { sdk.sdkCoreVersion() }.getOrDefault(com.aim.core.sdk.AimSdkManager.FALLBACK_SDK_CORE_VERSION)
+        }
+    }
     fun onHomeEntered(userID: String) { auth.onHomeEntered(userID) }
     fun startSingle(peerID: String, video: Boolean) {
         viewModelScope.launch {

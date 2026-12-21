@@ -258,12 +258,19 @@ class AuthRepository @Inject constructor(
             if (tokens.userID.isBlank() || tokens.accessToken.isBlank()) {
                 throw AimError(AimError.AUTH, "认证服务未返回 AIM Token")
             }
-            completeLogin(
+            val user = completeLogin(
                 AimUser(tokens.userID, tokens.userID),
                 tokens.accessToken,
                 refreshToken = tokens.refreshToken,
                 deviceId = tokens.deviceID.ifBlank { device.deviceId() },
             )
+            // 注册/首次登录：AIM 侧还没有昵称、头像时自动从账户中心同步一次。
+            // 放后台执行，不拖慢登录；失败也不影响进入消息页（下次登录还会再试）。
+            if (user.nickname.isBlank() || user.nickname == user.userID || user.faceURL.isBlank()) {
+                scope.launch {
+                    runCatching { withTimeoutOrNull(8_000) { syncAccountCenterProfile(force = false) } }
+                }
+            }
         } catch (e: Throwable) {
             _state.value = SessionState.SignedOut(vault.sessions(), sdk.mapError(e).message)
             throw e
@@ -341,6 +348,51 @@ class AuthRepository @Inject constructor(
         val current = _state.value as? SessionState.SignedIn ?: throw AimError(AimError.AUTH, "请先登录后再确认")
         val cfg = settings.serverConfigOnce()
         authApi.confirmQr(cfg.apiUrl, current.session.token, qrLoginId, approve)
+    }
+
+    /**
+     * 从账户中心（Logto）同步个人资料到 AIM：昵称 + 头像。
+     *
+     * @param force false = 只在 AIM 资料缺失（昵称空/等于 AIM ID，或头像为空）时补齐，
+     *              用于注册/首次登录自动同步；true = 用户在「设置 / 个人资料」里主动同步，
+     *              用账户中心里的昵称、头像覆盖 AIM 当前资料（账户中心没填的字段保持不动）。
+     * @return 可直接展示给用户的提示文案；无需更新时返回空串。
+     */
+    suspend fun syncAccountCenterProfile(force: Boolean): Result<String> = runCatching {
+        val current = _state.value as? SessionState.SignedIn ?: throw AimError(AimError.AUTH, "未登录")
+        if (!logto.isAuthenticated()) {
+            if (!force) return@runCatching ""
+            throw AimError(AimError.AUTH, "当前账号不是通过账户中心登录的，无法同步资料")
+        }
+        val profile = logto.fetchProfile() ?: throw AimError(AimError.NETWORK, "未能从账户中心获取到资料，请检查网络后重试")
+        val uid = current.user.userID
+        val curNick = current.user.nickname.trim()
+        val curFace = current.user.faceURL.trim()
+        val srcNick = profile.nickname.trim()
+        val srcFace = profile.avatarUrl.trim()
+        val nickMissing = curNick.isBlank() || curNick == uid
+        val wantNick = when {
+            srcNick.isBlank() -> curNick.ifBlank { uid }
+            force -> srcNick
+            nickMissing -> srcNick
+            else -> curNick
+        }
+        val wantFace = when {
+            srcFace.isBlank() -> curFace
+            force -> srcFace
+            curFace.isBlank() -> srcFace
+            else -> curFace
+        }
+        if (wantNick == curNick && wantFace == curFace) {
+            return@runCatching when {
+                force && srcNick.isBlank() && srcFace.isBlank() -> "账户中心还没有填写昵称或头像"
+                force -> "账户中心资料与当前资料一致，无需更新"
+                else -> ""
+            }
+        }
+        updateProfile(wantNick, wantFace).getOrThrow()
+        android.util.Log.i("AuthRepo", "account center profile synced uid=$uid force=$force nick=${wantNick != curNick} face=${wantFace != curFace}")
+        if (force) "已从账户中心同步资料" else ""
     }
 
     /** 退出时同时撤销服务端会话并清理本地 Logto 状态。 */

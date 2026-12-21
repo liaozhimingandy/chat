@@ -4,7 +4,9 @@ import android.Manifest
 import android.content.pm.PackageManager
 import android.hardware.Camera
 import android.os.Handler
+import android.os.HandlerThread
 import android.os.Looper
+import android.os.SystemClock
 import android.view.SurfaceHolder
 import android.view.SurfaceView
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -36,6 +38,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -57,6 +60,8 @@ import com.google.zxing.MultiFormatReader
 import com.google.zxing.PlanarYUVLuminanceSource
 import com.google.zxing.common.HybridBinarizer
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
 
 /**
  * Real camera QR scanner backed by ZXing core and the platform camera preview.
@@ -226,6 +231,42 @@ fun ScanScreen(
     }
 }
 
+/**
+ * 选择相机预览尺寸。
+ *
+ * 规则（修复扫一扫「没反应」）：旧实现用 `预览.height / 预览.width` 去匹配竖屏控件的
+ * `高 / 宽`，方向写反了，结果会选到 1728x1728 这类方形/高分辨率尺寸，再被拉伸铺满
+ * 竖屏（约 2.2 倍纵向拉伸），二维码严重变形 + 解码耗时长，ZXing 一直识别不出来。
+ *
+ * 这里按正确方向计算：缓冲是横屏 W x H，旋转 90° 后显示的高宽比 = 长边 / 短边，
+ * 与控件竖屏的 `高 / 宽` 越接近，拉伸越小；在比例接近的尺寸里选不超过 720p 的最大分辨率，
+ * 保证画面清晰的同时每帧解码耗时可控。
+ */
+internal fun pickPreviewSize(sizes: List<Camera.Size>, viewWidth: Int, viewHeight: Int): Camera.Size? {
+    val wanted = pickPreviewDimensions(sizes.map { it.width to it.height }, viewWidth, viewHeight) ?: return null
+    return sizes.firstOrNull { it.width == wanted.first && it.height == wanted.second }
+}
+
+/** [pickPreviewSize] 的纯计算版本，便于单元测试。 */
+internal fun pickPreviewDimensions(sizes: List<Pair<Int, Int>>, viewWidth: Int, viewHeight: Int): Pair<Int, Int>? {
+    if (sizes.isEmpty()) return null
+    if (viewWidth <= 0 || viewHeight <= 0) return sizes.first()
+    val target = viewHeight.toFloat() / viewWidth.toFloat()
+    class Cand(val size: Pair<Int, Int>, val long: Int, val short: Int, val aspect: Float, val area: Long)
+    val all = sizes.filter { it.first > 0 && it.second > 0 }.map {
+        val lw = maxOf(it.first, it.second)
+        val sh = minOf(it.first, it.second)
+        Cand(it, lw, sh, lw.toFloat() / sh.toFloat(), lw.toLong() * sh.toLong())
+    }
+    if (all.isEmpty()) return null
+    // 单帧不超过 1080p，避免超高分辨率帧拖慢解码
+    val capped = all.filter { it.long <= 1920 && it.short <= 1080 && it.area <= 1920L * 1080L }.ifEmpty { all }
+    val bestScore = capped.minOf { kotlin.math.abs(it.aspect - target) }
+    val near = capped.filter { kotlin.math.abs(it.aspect - target) <= bestScore + 0.05f }
+    val fast = near.filter { it.area <= 1280L * 720L }
+    return (fast.maxByOrNull { it.area } ?: near.minByOrNull { it.area } ?: capped.first()).size
+}
+
 @Composable
 private fun QrCameraPreview(
     modifier: Modifier,
@@ -234,30 +275,26 @@ private fun QrCameraPreview(
     onDecoded: (String) -> Unit,
     onError: (String) -> Unit,
 ) {
-    val context = LocalContext.current
-    val reader = remember {
-        MultiFormatReader().apply {
-            setHints(
-                mapOf(
-                    DecodeHintType.POSSIBLE_FORMATS to listOf(BarcodeFormat.QR_CODE),
-                    DecodeHintType.TRY_HARDER to true,
-                ),
-            )
-        }
-    }
-    val lastAttempt = remember { java.util.concurrent.atomic.AtomicLong(0L) }
-    val busy = remember { AtomicBoolean(false) }
+    val pausedState = rememberUpdatedState(paused)
+    val onDecodedState = rememberUpdatedState(onDecoded)
+    val onErrorState = rememberUpdatedState(onError)
     val mainHandler = remember { Handler(Looper.getMainLooper()) }
-    var cameraRef by remember { mutableStateOf<Camera?>(null) }
-    var pausedState by remember { mutableStateOf(paused) }
-    pausedState = paused
+    // 相机打开/配置/预览回调/ZXing 解码全部放在独立线程：旧实现在主线程打开相机，
+    // setPreviewCallback 也回调到主线程，每 250ms 的大帧解码会卡住 UI。
+    val cameraThread = remember { HandlerThread("aim-qr-camera").apply { start() } }
+    val cameraHandler = remember { Handler(cameraThread.looper) }
+    val cameraRef = remember { AtomicReference<Camera?>(null) }
 
     DisposableEffect(Unit) {
         onDispose {
-            runCatching { cameraRef?.setPreviewCallback(null) }
-            runCatching { cameraRef?.stopPreview() }
-            runCatching { cameraRef?.release() }
-            cameraRef = null
+            cameraHandler.post {
+                cameraRef.getAndSet(null)?.let { cam ->
+                    runCatching { cam.setPreviewCallback(null) }
+                    runCatching { cam.stopPreview() }
+                    runCatching { cam.release() }
+                }
+            }
+            cameraThread.quitSafely()
         }
     }
 
@@ -266,100 +303,132 @@ private fun QrCameraPreview(
         factory = { ctx ->
             SurfaceView(ctx).apply {
                 holder.addCallback(object : SurfaceHolder.Callback {
-                    private var camera: Camera? = null
                     private var previewWidth = 0
                     private var previewHeight = 0
+                    private val reader = MultiFormatReader().apply {
+                        setHints(
+                            mapOf(
+                                DecodeHintType.POSSIBLE_FORMATS to listOf(BarcodeFormat.QR_CODE),
+                                DecodeHintType.TRY_HARDER to true,
+                            ),
+                        )
+                    }
+                    private val lastAttempt = AtomicLong(0L)
+                    private val busy = AtomicBoolean(false)
 
-                    override fun surfaceCreated(holder: SurfaceHolder) {
+                    @Volatile
+                    private var surfaceAlive = false
+
+                    private fun setupCamera(holder: SurfaceHolder) {
+                        if (!surfaceAlive) return
                         try {
                             @Suppress("DEPRECATION")
                             val cam = Camera.open()
-                            camera = cam
-                            cameraRef = cam
+                            cameraRef.set(cam)
                             val params = cam.parameters
-                            val previewSize = params.supportedPreviewSizes
-                                ?.filter { it.width <= 1920 && it.height <= 1080 }
-                                ?.minByOrNull { kotlin.math.abs(it.width * it.height - 1280 * 720) }
-                                ?: params.supportedPreviewSizes?.firstOrNull()
-                            if (previewSize != null) {
-                                previewWidth = previewSize.width
-                                previewHeight = previewSize.height
-                                params.setPreviewSize(previewWidth, previewHeight)
+                            val size = pickPreviewSize(params.supportedPreviewSizes.orEmpty(), this@apply.width, this@apply.height)
+                            if (size != null) {
+                                previewWidth = size.width
+                                previewHeight = size.height
+                                params.setPreviewSize(size.width, size.height)
                             }
                             runCatching {
                                 params.focusMode = if (params.supportedFocusModes?.contains(Camera.Parameters.FOCUS_MODE_CONTINUOUS_PICTURE) == true) {
                                     Camera.Parameters.FOCUS_MODE_CONTINUOUS_PICTURE
                                 } else Camera.Parameters.FOCUS_MODE_AUTO
                             }
-                            runCatching { cam.setDisplayOrientation(90) }
+                            runCatching {
+                                val info = Camera.CameraInfo()
+                                Camera.getCameraInfo(0, info)
+                                val display = if (info.facing == Camera.CameraInfo.CAMERA_FACING_FRONT) {
+                                    (360 - info.orientation) % 360
+                                } else info.orientation
+                                cam.setDisplayOrientation(display)
+                            }
                             cam.parameters = params
                             cam.setPreviewDisplay(holder)
-                            cam.setPreviewCallback { data, _ ->
-                                if (pausedState || data == null || previewWidth == 0 || previewHeight == 0) return@setPreviewCallback
-                                val now = System.currentTimeMillis()
-                                if (now - lastAttempt.get() < 250L) return@setPreviewCallback
-                                if (!lastAttempt.compareAndSet(lastAttempt.get(), now)) return@setPreviewCallback
-                                if (!busy.compareAndSet(false, true)) return@setPreviewCallback
-                                try {
-                                    val ySize = previewWidth * previewHeight
-                                    if (data.size < ySize) return@setPreviewCallback
-                                    val source = PlanarYUVLuminanceSource(data, previewWidth, previewHeight, 0, 0, previewWidth, previewHeight, false)
-                                    val decoded = runCatching { reader.decode(BinaryBitmap(HybridBinarizer(source))) }
-                                        .recoverCatching { reader.decode(BinaryBitmap(HybridBinarizer(source.rotateCounterClockwise()))) }
-                                        .getOrNull()
-                                    val text = decoded?.text?.trim()
-                                    if (!text.isNullOrBlank()) mainHandler.post { onDecoded(text) }
-                                } finally {
-                                    busy.set(false)
+                            cam.setPreviewCallback { data, _ -> onPreviewFrame(data) }
+                            cam.startPreview()
+                            android.util.Log.i("QrScan", "camera ready preview=${previewWidth}x$previewHeight view=${this@apply.width}x${this@apply.height}")
+                            mainHandler.post {
+                                onTorchReady { on ->
+                                    cameraHandler.post {
+                                        runCatching {
+                                            val p = cam.parameters
+                                            p.flashMode = if (on) Camera.Parameters.FLASH_MODE_TORCH else Camera.Parameters.FLASH_MODE_OFF
+                                            cam.parameters = p
+                                        }
+                                    }
+                                    true
                                 }
                             }
-                            cam.startPreview()
-                            onTorchReady { on ->
-                                runCatching {
-                                    val p = cam.parameters
-                                    p.flashMode = if (on) Camera.Parameters.FLASH_MODE_TORCH else Camera.Parameters.FLASH_MODE_OFF
-                                    cam.parameters = p
-                                }.isSuccess
-                            }
                         } catch (t: Throwable) {
-                            onError("打开相机失败：${t.message ?: "设备不支持或权限被拒绝"}")
+                            android.util.Log.w("QrScan", "open camera failed: ${t.message}")
+                            mainHandler.post { onErrorState.value("打开相机失败：${t.message ?: "设备不支持或权限被拒绝"}") }
                         }
+                    }
+
+                    private fun onPreviewFrame(data: ByteArray?) {
+                        if (pausedState.value || data == null || previewWidth == 0 || previewHeight == 0) return
+                        val now = SystemClock.elapsedRealtime()
+                        if (now - lastAttempt.get() < 250L) return
+                        lastAttempt.set(now)
+                        if (!busy.compareAndSet(false, true)) return
+                        try {
+                            val ySize = previewWidth * previewHeight
+                            if (data.size < ySize) return
+                            val source = PlanarYUVLuminanceSource(data, previewWidth, previewHeight, 0, 0, previewWidth, previewHeight, false)
+                            val text = decodeQrFrame(reader, source)
+                            if (!text.isNullOrBlank()) {
+                                android.util.Log.i("QrScan", "decoded len=${text.length}")
+                                mainHandler.post { onDecodedState.value(text) }
+                            }
+                        } catch (_: Throwable) {
+                            // 解码失败（多半是当前帧没有二维码）直接忽略，等下一帧
+                        } finally {
+                            busy.set(false)
+                        }
+                    }
+
+                    override fun surfaceCreated(holder: SurfaceHolder) {
+                        surfaceAlive = true
+                        cameraHandler.post { setupCamera(holder) }
                     }
 
                     override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
-                        // 预览必须铺满整个取景区域：按控件宽高比挑最接近的预览尺寸，
-                        // 再用 setFixedSize 让 SurfaceView 缓冲铺满，否则右侧会漏出白底，
-                        // 白字提示与扫码框在白底上完全看不见。
-                        val cam = camera
-                        if (cam != null && width > 0 && height > 0) {
-                            runCatching {
-                                val params = cam.parameters
-                                // 竖屏下 setDisplayOrientation(90)，缓冲的高宽对应屏幕的宽高
-                                val target = height.toFloat() / width
-                                val best = params.supportedPreviewSizes
-                                    ?.filter { it.width > 0 }
-                                    ?.minByOrNull { kotlin.math.abs(it.height.toFloat() / it.width - target) }
-                                if (best != null) {
-                                    previewWidth = best.width
-                                    previewHeight = best.height
-                                    params.setPreviewSize(best.width, best.height)
-                                    cam.parameters = params
-                                    holder.setFixedSize(best.width, best.height)
-                                }
-                            }
+                        // 预览尺寸已按控件宽高比在 setupCamera 里选好，这里只确保预览处于运行状态
+                        cameraHandler.post {
+                            cameraRef.get()?.let { cam -> runCatching { cam.startPreview() } }
                         }
-                        runCatching { cam?.startPreview() }
                     }
 
                     override fun surfaceDestroyed(holder: SurfaceHolder) {
-                        runCatching { camera?.setPreviewCallback(null) }
-                        runCatching { camera?.stopPreview() }
-                        runCatching { camera?.release() }
-                        if (cameraRef === camera) cameraRef = null
-                        camera = null
+                        surfaceAlive = false
+                        cameraHandler.post {
+                            cameraRef.getAndSet(null)?.let { cam ->
+                                runCatching { cam.setPreviewCallback(null) }
+                                runCatching { cam.stopPreview() }
+                                runCatching { cam.setPreviewDisplay(null) }
+                                runCatching { cam.release() }
+                            }
+                        }
                     }
                 })
             }
         },
     )
+}
+
+/** 依次尝试 0° / 90° / 180° / 270°，兼容横屏缓冲与竖屏画面（相机传感器通常旋转 90°）。 */
+internal fun decodeQrFrame(reader: MultiFormatReader, source: PlanarYUVLuminanceSource): String? {
+    var current: com.google.zxing.LuminanceSource = source
+    repeat(4) { attempt ->
+        runCatching {
+            val bitmap = BinaryBitmap(HybridBinarizer(current))
+            reader.decodeWithState(bitmap).text?.trim()
+        }.getOrNull()?.takeIf { it.isNotBlank() }?.let { return it }
+        runCatching { reader.reset() }
+        if (attempt < 3) current = current.rotateCounterClockwise()
+    }
+    return null
 }

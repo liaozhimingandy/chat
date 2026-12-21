@@ -126,7 +126,13 @@ class ConversationRepository @Inject constructor(
         }
     }
 
-    suspend fun refresh() = refreshMutex.withLock {
+    /**
+     * 拉取会话列表。
+     *
+     * @param manual 用户主动下拉刷新：即使当前列表为空也走「刷新中」指示器（而不是整页 loading），
+     * 否则空列表下拉时会一直停在「正在加载会话…」，看不到下拉转圈。
+     */
+    suspend fun refresh(manual: Boolean = false) = refreshMutex.withLock {
         val uid = localUserID()
         if (uid.isBlank()) {
             // 还没拿到登录态（冷启动无网络、本机没有可用会话）：没有可渲染的账号数据
@@ -141,7 +147,7 @@ class ConversationRepository @Inject constructor(
             manualUnreadIDs = emptySet()
             mutedUntilMap = emptyMap()
         }
-        val firstLoad = _state.value.items.isEmpty()
+        val firstLoad = _state.value.items.isEmpty() && !manual
         _state.value = _state.value.copy(loading = firstLoad, refreshing = !firstLoad, error = null)
         try {
             val client = sdk.ensureClient()
