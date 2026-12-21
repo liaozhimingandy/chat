@@ -40,7 +40,6 @@ class ConversationRepository @Inject constructor(
     private val sdk: AimSdkManager,
     private val dissolvedRegistry: GroupDissolvedRegistry,
     private val settings: SettingsStore,
-    private val localDb: SdkLocalDb,
     private val vault: com.aim.core.storage.SessionVault,
 ) {
     /** 本机「不显示 / 删除该聊天」的会话：列表里不再显示，直到有新消息进来 */
@@ -66,9 +65,8 @@ class ConversationRepository @Inject constructor(
     val state: StateFlow<ConversationsState> = _state.asStateFlow()
 
     init {
-        // 冷启动先把 SDK 本地库（aim.db）里的会话铺上：无网络时 SDK 登录会失败，
-        // 这里保证消息页一进来就有内容，而不是先空屏再报错。
-        scope.launch { restoreFromLocalDb() }
+        // 会话与消息只走 SDK 公开接口（SDK 自己维护 aim.db，登录是本地优先的，
+        // 断网时 Login 仍会成功并打开本地库，所以离线也能读到会话列表）。
         scope.launch {
             sdk.connectionState.collect { state ->
                 if (state == SdkConnectionState.CONNECTED && sdk.currentUserID().isNotBlank()) {
@@ -144,12 +142,7 @@ class ConversationRepository @Inject constructor(
         val firstLoad = _state.value.items.isEmpty()
         _state.value = _state.value.copy(loading = firstLoad, refreshing = !firstLoad, error = null)
         try {
-            val client = runCatching { sdk.ensureClient() }.getOrNull()
-            if (client == null) {
-                // SDK 客户端不可用（未登录/初始化失败）：直接读 SDK 的 aim.db 渲染
-                publishLocal(uid)
-                return@withLock
-            }
+            val client = sdk.ensureClient()
             dissolvedRegistry.ensureLoaded(uid)
             if (localStateUser != uid) {
                 localStateUser = uid
@@ -167,12 +160,8 @@ class ConversationRepository @Inject constructor(
                 mutedUntilMap[convID]?.let { it == 0L || it > now } ?: true
             }
             // 自己退掉的群 + 本机删除/不显示的会话：都不再出现在列表里。
-            // 会话列表本身来自 SDK 本地库（aim.db）；读不到（未登录/本地库异常）时直接读同一个库兜底。
-            val localConvs = runCatching { client.im.conversations() }.getOrNull()
-            if (localConvs == null) {
-                publishLocal(uid)
-                return@withLock
-            }
+            // 会话列表只走 SDK 公开接口 im.conversations()，由 SDK 读它自己的 aim.db（不直连数据库文件）。
+            val localConvs = client.im.conversations()
             val convs = localConvs.filterNot { c ->
                 val selfQuitGroup = c.conversationID.startsWith("sg_") &&
                     dissolvedRegistry.isSelfQuit(c.conversationID.removePrefix("sg_"))
@@ -303,55 +292,14 @@ class ConversationRepository @Inject constructor(
         } catch (e: Throwable) {
             if (sdk.currentUserID() != uid) return@withLock
             val err = sdk.mapError(e)
-            if (_state.value.items.isEmpty()) {
-                // 读不到服务端/SDK 本地库时，直接读 aim.db 把列表撑起来，再给一个可重试的提示
-                publishLocal(uid, error = err.message)
-            } else {
-                _state.value = _state.value.copy(loading = false, refreshing = false, error = err.message)
-            }
+            // 读不到（未登录 / SDK 尚未打开本地库）时保留上一次列表，只给一个可重试的提示
+            _state.value = _state.value.copy(loading = false, refreshing = false, error = err.message)
         }
-    }
-
-    /** 用 SDK 的 aim.db 填充会话列表（断网/未登录/本地库接口失败时使用）。 */
-    private suspend fun publishLocal(uid: String, error: String? = null) {
-        if (uid.isBlank()) return
-        if (_state.value.items.isNotEmpty()) {
-            _state.value = _state.value.copy(loading = false, refreshing = false)
-            return
-        }
-        val items = withContext(Dispatchers.IO) { localDb.conversations(uid) }
-        if (items.isEmpty()) {
-            _state.value = _state.value.copy(loading = false, refreshing = false, error = error)
-            return
-        }
-        _state.value = ConversationsState(
-            loading = false, refreshing = false, error = error,
-            items = items.sortedWith(
-                compareByDescending<ConversationItem> { it.isPinned }.thenByDescending { it.previewTime },
-            ),
-            totalUnread = items.sumOf { it.unreadCount },
-        )
-    }
-
-    private suspend fun restoreFromLocalDb() {
-        val uid = localUserID()
-        if (uid.isBlank()) return
-        if (_state.value.items.isNotEmpty()) return
-        val items = withContext(Dispatchers.IO) { localDb.conversations(uid) }
-        if (items.isEmpty()) return
-        if (sdk.currentUserID().isNotBlank() && sdk.currentUserID() != uid) return
-        _state.value = ConversationsState(
-            loading = false, refreshing = false, error = null,
-            items = items.sortedWith(
-                compareByDescending<ConversationItem> { it.isPinned }.thenByDescending { it.previewTime },
-            ),
-            totalUnread = items.sumOf { it.unreadCount },
-        )
     }
 
     /**
-     * 本机数据归属账号：优先当前登录用户；冷启动无网络时 SDK 还没登录，
-     * 用会话库里「最后在主页运行的账号」定位对应的 aim.db。
+     * 本机数据归属账号：优先当前登录用户；冷启动还没登录时用会话库里「最后在主页运行的账号」。
+     * 注意：数据本身只通过 SDK 接口读取，这里只用来判断「当前是哪位用户」。
      */
     private fun localUserID(): String {
         val current = sdk.currentUserID()

@@ -38,8 +38,6 @@ import javax.inject.Singleton
 @Singleton
 class MessageRepository @Inject constructor(
     private val sdk: AimSdkManager,
-    private val localDb: SdkLocalDb,
-    private val vault: com.aim.core.storage.SessionVault,
     @ApplicationContext private val context: Context,
 ) {
     private val sendMutexes = ConcurrentHashMap<String, Mutex>()
@@ -65,36 +63,19 @@ class MessageRepository @Inject constructor(
     /**
      * 读取一页历史消息。
      *
-     * 正常路径读 SDK 本地库（[AimSdkManager] 的 historyRaw 即本地读取）；当 SDK 还没登录
-     * （冷启动无网络）或本地库接口读取失败时，直接只读打开 SDK 自己的 `aim.db`
-     * 读同一张 `chat_logs_<conversationID>` 表，保证无网络也能看聊天记录。
-     * App 不另存一份聊天记录，数据只有 SDK 库这一份。
+     * 只走 SDK 公开接口 `im.historyRaw()`：它直接读 SDK 自己维护的 aim.db，
+     * SDK 的 Login 是本地优先的（断网也能登录并打开本地库），所以离线也能看历史记录。
+     * App 不另存聊天记录，也不直接打开数据库文件。
      */
     suspend fun loadHistory(conversationID: String, startClientMsgID: String = "", count: Int = 30): MessagePage {
-        val uid = localUserID()
-        val raw = runCatching {
-            withContext(Dispatchers.IO) {
-                sdk.ensureClient().im.historyRaw(conversationID, startClientMsgID, count)
-            }
-        }.getOrElse { e ->
-            val cached = withContext(Dispatchers.IO) {
-                localDb.history(uid, conversationID, startClientMsgID, count)
-            }
-            if (cached.first.isEmpty()) throw e
-            return decodeRawPage(cached.first, end = cached.second)
+        val raw = withContext(Dispatchers.IO) {
+            sdk.ensureClient().im.historyRaw(conversationID, startClientMsgID, count)
         }
         val arr = raw.optJSONArray("messageList")
         val rawLength = arr?.length() ?: 0
         val raws = if (arr == null) emptyList() else (0 until arr.length()).mapNotNull { arr.optJSONObject(it)?.toString() }
         val page = decodeRawPage(raws, end = raw.optBoolean("isEnd", rawLength < count))
         return page.copy(isEnd = page.isEnd || rawLength < count || page.messages.size < count)
-    }
-
-    /** 本机数据归属账号：未登录（冷启动断网）时回落到会话库里最后在主页运行的账号。 */
-    private fun localUserID(): String {
-        val current = sdk.currentUserID()
-        if (current.isNotBlank()) return current
-        return runCatching { vault.defaultSession()?.userID.orEmpty() }.getOrDefault("")
     }
 
     /** 把一批原始消息 JSON 解成本地可分页的消息页（在线与离线共用同一条解码路径）。 */
