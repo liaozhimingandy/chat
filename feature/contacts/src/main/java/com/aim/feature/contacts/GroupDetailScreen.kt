@@ -1,7 +1,9 @@
 package com.aim.feature.contacts
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -10,21 +12,25 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Badge
 import androidx.compose.material.icons.rounded.Call
 import androidx.compose.material.icons.rounded.ChatBubble
+import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.DeleteSweep
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.ExitToApp
 import androidx.compose.material.icons.rounded.GroupAdd
 import androidx.compose.material.icons.rounded.Label
+import androidx.compose.material.icons.rounded.ManageAccounts
 import androidx.compose.material.icons.rounded.NotificationsOff
 import androidx.compose.material.icons.rounded.PushPin
 import androidx.compose.material.icons.rounded.QrCode2
@@ -46,6 +52,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -59,7 +67,11 @@ import com.aim.core.design.components.AimGroupAvatar
 import com.aim.core.design.components.AimGroupAvatarGrid
 import com.aim.core.design.components.AimInfoBanner
 import com.aim.core.design.components.AimLoading
+import com.aim.core.design.components.AimLinkedText
+import com.aim.core.design.components.AimProfileDangerAction
+import com.aim.core.design.components.AimProfileHeaderCard
 import com.aim.core.design.components.AimSecondaryButton
+import com.aim.core.navigation.LinkRouter
 import com.aim.core.design.components.AimSectionCard
 import com.aim.core.design.components.AimSettingsRow
 import com.aim.core.design.components.AimTextField
@@ -74,14 +86,20 @@ fun GroupDetailScreen(
     onOpenChat: (String) -> Unit,
     onStartGroupCall: (String, Boolean) -> Unit,
     onOpenGroupQr: () -> Unit = {},
+    // 成员资料入口：点宫格头像/昵称进对方的资料页（自己则进「我的资料」）
+    onOpenUser: (String) -> Unit = {},
     viewModel: GroupDetailViewModel = hiltViewModel(),
 ) {
     val s by viewModel.state.collectAsState()
+    val context = LocalContext.current
     var showEdit by remember { mutableStateOf(false) }
     var showInvite by remember { mutableStateOf(false) }
     var showQuitConfirm by remember { mutableStateOf(false) }
     var showDismissConfirm by remember { mutableStateOf(false) }
     var showClearHistoryConfirm by remember { mutableStateOf(false) }
+    var showAllMembers by remember { mutableStateOf(false) }
+    // 群管理里的「成员管理」：设管理员 / 转让群主 / 移出群聊都从这里进入
+    var showMemberManage by remember { mutableStateOf(false) }
     var selectedMember by remember { mutableStateOf<GroupMember?>(null) }
     var kickTarget by remember { mutableStateOf<GroupMember?>(null) }
     var transferTarget by remember { mutableStateOf<GroupMember?>(null) }
@@ -122,38 +140,81 @@ fun GroupDetailScreen(
                     if (s.notice != null) AimInfoBanner(s.notice ?: "", tone = AimBannerTone.SUCCESS, actionLabel = "关闭", onAction = viewModel::clearMessage)
                     if (s.error != null) AimInfoBanner(s.error ?: "", tone = AimBannerTone.ERROR, actionLabel = "关闭", onAction = viewModel::clearMessage)
 
-                    AimSectionCard {
-                        Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
+                    AimProfileHeaderCard(
+                        // 未设置群名时统一显示「未设置」，与微信一致
+                        title = group.groupName.ifBlank { "未设置" },
+                        titleMuted = group.groupName.isBlank(),
+                        avatar = {
                             // 群头像用成员前 4 人的头像拼图（微信式）
                             AimGroupAvatarGrid(
                                 members = s.detail.members.take(4).map { it.displayName to it.faceURL },
                                 size = 82.dp,
                             )
-                            Spacer(Modifier.height(10.dp))
-                            // 未设置群名时统一显示「未设置」，与微信一致
-                            Text(
-                                group.groupName.ifBlank { "未设置" },
-                                style = MaterialTheme.typography.headlineSmall,
-                                color = if (group.groupName.isBlank()) MaterialTheme.colorScheme.onSurfaceVariant
-                                else MaterialTheme.colorScheme.onSurface,
-                            )
-                            if (s.remark.isNotBlank()) {
-                                Text(
-                                    "备注：${s.remark}（仅自己可见）",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            }
-                            Text("${group.memberCount} 名成员", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            if (group.introduction.isNotBlank()) {
-                                Spacer(Modifier.height(6.dp))
-                                Text(group.introduction, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            }
-                            Spacer(Modifier.height(14.dp))
+                        },
+                        subtitles = buildList {
+                            if (s.remark.isNotBlank()) add("备注：${s.remark}（仅自己可见）")
+                            add("${group.memberCount} 名成员")
+                            if (group.introduction.isNotBlank()) add(group.introduction)
+                        },
+                        actions = {
                             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 AimSecondaryButton("发消息", { onOpenChat(ConversationIds.group(group.groupID)) }, modifier = Modifier.weight(1f), icon = Icons.Rounded.ChatBubble)
                                 AimSecondaryButton("语音", { onStartGroupCall(group.groupID, false) }, modifier = Modifier.weight(1f), icon = Icons.Rounded.Call)
                                 AimSecondaryButton("视频", { onStartGroupCall(group.groupID, true) }, modifier = Modifier.weight(1f), icon = Icons.Rounded.Videocam)
+                            }
+                        },
+                    )
+
+                    // 微信式：成员宫格紧跟头部卡片，成员只作为资料入口（点头像/昵称进个人资料页）
+                    AimSectionCard(title = "群成员（${s.detail.members.size}）") {
+                        if (s.detail.members.isEmpty()) {
+                            Text("暂无成员列表", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        } else {
+                            // 每行 4 个，最多显示前 11 个，第 12 格是「邀请」；成员更多时给入口看全部
+                            val shownMembers = s.detail.members.take(11)
+                            val cells: List<GroupMember?> = shownMembers + listOf(null)
+                            Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                                cells.chunked(4).forEach { rowCells ->
+                                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        rowCells.forEach { member ->
+                                            Box(Modifier.weight(1f)) {
+                                                when {
+                                                    member == null -> GroupInviteCell {
+                                                        inviteQuery = ""
+                                                        inviteSelected = emptySet()
+                                                        inviteReason = ""
+                                                        showInvite = true
+                                                    }
+                                                    else -> GroupMemberCell(
+                                                        member = member,
+                                                        isMe = member.userID == s.myID,
+                                                        onClick = { onOpenUser(member.userID) },
+                                                    )
+                                                }
+                                            }
+                                        }
+                                        repeat(4 - rowCells.size) { Spacer(Modifier.weight(1f)) }
+                                    }
+                                }
+                                if (s.detail.members.size > 11) {
+                                    Row(
+                                        Modifier.fillMaxWidth().clickable { showAllMembers = true }.padding(vertical = 6.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.Center,
+                                    ) {
+                                        Text(
+                                            "查看更多群成员",
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = MaterialTheme.colorScheme.primary,
+                                        )
+                                        Icon(
+                                            Icons.Rounded.ChevronRight,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.size(18.dp),
+                                        )
+                                    }
+                                }
                             }
                         }
                     }
@@ -236,56 +297,41 @@ fun GroupDetailScreen(
                         if (group.notification.isBlank()) {
                             Text("暂无群公告", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         } else {
-                            Text(group.notification, style = MaterialTheme.typography.bodyMedium)
+                            // 公告里的链接可点击，默认在 AIM 内置浏览器打开
+                            AimLinkedText(
+                                text = group.notification,
+                                style = MaterialTheme.typography.bodyMedium,
+                                onOpenUrl = { url -> LinkRouter.open(context, url) },
+                            )
                         }
                     }
 
-                    AimSectionCard(title = "群管理") {
-                        if (s.isAdmin) {
+                    if (s.isAdmin) {
+                        AimSectionCard(title = "群管理") {
                             AimSettingsRow(Icons.Rounded.Edit, "编辑群资料", "群名称、头像、简介、群公告", onClick = {
                                 editName = group.groupName; editFace = group.faceURL; editIntro = group.introduction; editNotice = group.notification
                                 showEdit = true
                             })
                             AimSettingsRow(Icons.Rounded.GroupAdd, "邀请成员", "从好友中选择成员加入本群", onClick = { inviteQuery = ""; inviteSelected = emptySet(); inviteReason = ""; showInvite = true })
+                            // 管理员/群主能力集中到这里：设管理员、转让群主、移出群聊
+                            AimSettingsRow(
+                                Icons.Rounded.ManageAccounts,
+                                "成员管理",
+                                if (s.isOwner) "设置/取消管理员、转让群主、移出群聊" else "移出群聊、查看成员角色",
+                                onClick = { showMemberManage = true },
+                            )
                         }
-                        if (s.isOwner) {
-                            AimSettingsRow(Icons.Rounded.Delete, "解散群聊", "仅群主可解散，操作不可恢复", onClick = { showDismissConfirm = true })
-                        }
-                        AimSettingsRow(Icons.Rounded.ExitToApp, "退出群聊", if (s.isOwner) "群主需先转让群主或解散群聊" else "退出后将不再接收该群消息", onClick = { showQuitConfirm = true })
                     }
 
-                    AimSectionCard(title = "群成员（${s.detail.members.size}）") {
-                        if (s.detail.members.isEmpty()) {
-                            Text("暂无成员列表", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        } else {
-                            s.detail.members.forEach { member ->
-                                Row(
-                                    Modifier.fillMaxWidth().clickable(enabled = s.isOwner || s.isAdmin) { selectedMember = member }.padding(vertical = 8.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    AimAvatar(member.displayName, member.faceURL, size = 42.dp)
-                                    Spacer(Modifier.width(10.dp))
-                                    Column(Modifier.weight(1f)) {
-                                        Text(
-                                            member.displayName.ifBlank { member.userID } + if (member.userID == s.myID) "（我）" else "",
-                                            style = MaterialTheme.typography.titleSmall,
-                                            fontWeight = FontWeight.Medium,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
-                                        val memberSubtitle = buildList {
-                                            if (member.userID == s.myID) add("我")
-                                            if (member.muted) add("已禁言")
-                                        }.joinToString(" · ")
-                                        if (memberSubtitle.isNotBlank()) {
-                                            Text(memberSubtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                        }
-                                    }
-                                    RoleTag(member.roleLevel)
-                                }
-                            }
-                        }
+                    // 微信式：解散 / 退出单独成块放在页面底部，红字居中
+                    if (s.isOwner) {
+                        AimProfileDangerAction("解散群聊", onClick = { showDismissConfirm = true })
                     }
+                    AimProfileDangerAction(
+                        if (s.isOwner) "退出群聊（需先转让群主）" else "退出群聊",
+                        onClick = { showQuitConfirm = true },
+                        enabled = !s.isOwner,
+                    )
                     Spacer(Modifier.height(28.dp))
                 }
             }
@@ -489,6 +535,133 @@ fun GroupDetailScreen(
             dismissButton = { TextButton(onClick = { showNickname = false }) { Text("取消") } },
             shape = AimShapes.lg,
         )
+    }
+    if (showAllMembers) {
+        AlertDialog(
+            onDismissRequest = { showAllMembers = false },
+            title = { Text("群成员（${s.detail.members.size}）") },
+            text = {
+                LazyColumn(Modifier.heightIn(max = 420.dp)) {
+                    items(s.detail.members, key = { it.userID }) { member ->
+                        GroupMemberRow(
+                            member = member,
+                            isMe = member.userID == s.myID,
+                            onClick = {
+                                showAllMembers = false
+                                onOpenUser(member.userID)
+                            },
+                        )
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { showAllMembers = false }) { Text("关闭") } },
+            shape = AimShapes.lg,
+        )
+    }
+    // 成员管理：管理员/群主的能力入口，与「看资料」彻底分开
+    if (showMemberManage) {
+        AlertDialog(
+            onDismissRequest = { showMemberManage = false },
+            title = { Text("成员管理") },
+            text = {
+                LazyColumn(Modifier.heightIn(max = 420.dp)) {
+                    items(s.detail.members, key = { it.userID }) { member ->
+                        GroupMemberRow(
+                            member = member,
+                            isMe = member.userID == s.myID,
+                            onClick = {
+                                showMemberManage = false
+                                selectedMember = member
+                            },
+                        )
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { showMemberManage = false }) { Text("关闭") } },
+            shape = AimShapes.lg,
+        )
+    }
+}
+
+/** 群成员头像格：头像 + 昵称，微信群资料的三/四列宫格样式 */
+@Composable
+private fun GroupMemberCell(member: GroupMember, isMe: Boolean, onClick: (() -> Unit)?) {
+    Column(
+        modifier = Modifier.fillMaxWidth().let { m -> if (onClick != null) m.clickable { onClick() } else m },
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        AimAvatar(member.displayName, member.faceURL, size = 46.dp)
+        Spacer(Modifier.height(6.dp))
+        Text(
+            text = member.displayName.ifBlank { member.userID } + if (isMe) "（我）" else "",
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+        )
+    }
+}
+
+/** 宫格最后一格：加号，点击邀请好友进群 */
+@Composable
+private fun GroupInviteCell(onClick: () -> Unit) {
+    Column(
+        modifier = Modifier.fillMaxWidth().clickable { onClick() },
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Box(
+            modifier = Modifier
+                .size(46.dp)
+                .clip(androidx.compose.foundation.shape.CircleShape)
+                .background(MaterialTheme.colorScheme.surfaceVariant),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                Icons.Rounded.Add,
+                contentDescription = "邀请成员",
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(24.dp),
+            )
+        }
+        Spacer(Modifier.height(6.dp))
+        Text(
+            "邀请",
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
+}
+
+/** 群成员列表行（查看更多群成员弹窗里用） */
+@Composable
+private fun GroupMemberRow(member: GroupMember, isMe: Boolean, onClick: (() -> Unit)?) {
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .let { m -> if (onClick != null) m.clickable { onClick() } else m }
+            .padding(vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        AimAvatar(member.displayName, member.faceURL, size = 42.dp)
+        Spacer(Modifier.width(10.dp))
+        Column(Modifier.weight(1f)) {
+            Text(
+                member.displayName.ifBlank { member.userID } + if (isMe) "（我）" else "",
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.Medium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            val memberSubtitle = buildList {
+                if (isMe) add("我")
+                if (member.muted) add("已禁言")
+            }.joinToString(" · ")
+            if (memberSubtitle.isNotBlank()) {
+                Text(memberSubtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
+        RoleTag(member.roleLevel)
     }
 }
 

@@ -40,6 +40,8 @@ object AimVoicePlayer {
         val durationMs: Long = 0L,
         val error: String? = null,
         val playedIDs: Set<String> = emptySet(),
+        /** 全局语音倍速：1.0 / 1.5 / 2.0（微信式倍速播放，仅本机生效） */
+        val speed: Float = 1f,
     )
 
     private val _state = MutableStateFlow(State())
@@ -55,6 +57,12 @@ object AimVoicePlayer {
     private var focusRequest: AudioFocusRequest? = null
     private var usingEarpiece: Boolean = false
     private var proximityWakeLock: PowerManager.WakeLock? = null
+    /** 听筒模式（微信默认开）：关掉后语音走扬声器外放 */
+    @Volatile private var earpieceMode: Boolean = true
+
+    fun setEarpieceMode(enabled: Boolean) {
+        earpieceMode = enabled
+    }
 
     private val ticker = object : Runnable {
         override fun run() {
@@ -103,6 +111,33 @@ object AimVoicePlayer {
 
     fun stop() {
         cancelCurrent(resetMessage = true)
+    }
+
+    /** 倍速循环切换：1.0 → 1.5 → 2.0 → 1.0，正在播放时立即生效。 */
+    fun cycleSpeed(): Float {
+        val current = _state.value.speed
+        val next = when {
+            current < 1.35f -> 1.5f
+            current < 1.85f -> 2.0f
+            else -> 1.0f
+        }
+        setSpeed(next)
+        return next
+    }
+
+    fun setSpeed(speed: Float) {
+        val target = speed.coerceIn(0.5f, 2f)
+        _state.update { it.copy(speed = target) }
+        player?.let { applySpeed(it, target) }
+    }
+
+    /** MediaPlayer 只允许在已开始播放后调整速率，失败时保持原速即可。 */
+    private fun applySpeed(p: MediaPlayer, speed: Float) {
+        if (speed == 1f) {
+            runCatching { p.playbackParams = p.playbackParams.setSpeed(1f) }
+            return
+        }
+        runCatching { p.playbackParams = p.playbackParams.setSpeed(speed) }
     }
 
     /** Full session reset on logout/account switch: stops playback and clears played state. */
@@ -216,6 +251,7 @@ object AimVoicePlayer {
             fail(requestSeq, "语音播放失败，点击重试")
             return
         }
+        applySpeed(p, _state.value.speed)
         _state.update {
             it.copy(messageID = messageID, preparing = false, playing = true, error = null, playedIDs = it.playedIDs + messageID)
         }
@@ -303,6 +339,8 @@ object AimVoicePlayer {
 
     private fun configureRoute() {
         if (usingEarpiece) return
+        // 关闭听筒模式：不切通信音频路由，直接用媒体音量外放
+        if (!earpieceMode) return
         val ctx = appContext ?: return
         val am = ctx.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return
         val outputs = runCatching {

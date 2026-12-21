@@ -70,5 +70,5 @@ object GroupRemarkStore {
 fun groupTitle(groupID: String, groupName: String, memberCount: Int): String {
     val remark = GroupRemarkStore.get(groupID).trim()
     val base = remark.ifBlank { groupName.trim().ifBlank { "群聊" } }
-    return if (memberCount > 0) "$base（$memberCount）" else base
+    return if (memberCount > 0) "$base($memberCount)" else base
 }

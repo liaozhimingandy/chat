@@ -6,7 +6,12 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -21,6 +26,7 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.ChatBubble
 import androidx.compose.material.icons.rounded.Explore
@@ -46,6 +52,8 @@ import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -75,6 +83,7 @@ import com.aim.feature.calls.FloatingCallWindow
 import com.aim.feature.calls.GroupCallPickerSheet
 import com.aim.feature.calls.IncomingCallOverlay
 import com.aim.feature.chat.ChatScreen
+import com.aim.feature.contacts.AddFriendScreen
 import com.aim.feature.contacts.ContactDetailScreen
 import com.aim.feature.contacts.ContactsScreen
 import com.aim.feature.contacts.GroupDetailScreen
@@ -177,15 +186,33 @@ fun AimApp(
 ) {
     val session by viewModel.session.collectAsState()
     val themeMode by viewModel.themeMode.collectAsState()
+    val fontScale by viewModel.effectiveFontScale.collectAsState()
     val unread by viewModel.totalUnread.collectAsState()
     val context = LocalContext.current
     val systemDark = isSystemInDarkTheme()
     val darkTheme = when (themeMode) { "light" -> false; "dark" -> true; else -> systemDark }
-    AimTheme(darkTheme = darkTheme) {
+    AimTheme(darkTheme = darkTheme, fontScale = fontScale) {
         Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
             when (val s = session) {
                 is SessionState.Loading -> Box(Modifier.fillMaxSize()) { AimLoading("正在恢复登录状态…") }
-                is SessionState.SignedOut -> AuthScreen(allowEndpointEdit = BuildConfig.AIM_ALLOW_ENDPOINT_EDIT)
+                is SessionState.SignedOut -> {
+                    // 登录页上点《用户协议》/《隐私政策》：整页切到条款页，返回即回登录页
+                    var legalDoc by remember { mutableStateOf(0) }
+                    AuthScreen(
+                        appName = androidx.compose.ui.res.stringResource(com.alsoapp.im.R.string.app_name),
+                        allowEndpointEdit = BuildConfig.AIM_ALLOW_ENDPOINT_EDIT,
+                        onOpenTerms = { legalDoc = 1 },
+                        onOpenPrivacy = { legalDoc = 2 },
+                    )
+                    when (legalDoc) {
+                        1 -> Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+                            com.aim.feature.profile.UserAgreementScreen(onBack = { legalDoc = 0 })
+                        }
+                        2 -> Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+                            com.aim.feature.profile.PrivacyPolicyScreen(onBack = { legalDoc = 0 })
+                        }
+                    }
+                }
                 is SessionState.SignedIn -> MainNavigation(
                     viewModel = viewModel,
                     unreadCount = unread,
@@ -326,6 +353,13 @@ private fun MainNavigation(
                     onOpenSettings = { navController.navigate("settings") },
                     onOpenProfileInfo = { navController.navigate("profile/info") },
                     onOpenMyQr = { navController.navigate("profile/qr") },
+                    onOpenAddFriend = { navController.navigate("addfriend") },
+                )
+            }
+            composable("addfriend") {
+                AddFriendScreen(
+                    onBack = { navController.popBackStack() },
+                    onOpenUser = { userID -> navController.navigate("contact/$userID") },
                 )
             }
             composable("scan") {
@@ -333,6 +367,22 @@ private fun MainNavigation(
                     onBack = { navController.popBackStack() },
                     onOpenUser = { userID -> navController.navigate("contact/$userID") },
                     onOpenGroup = { groupID -> navController.navigate("group/$groupID") },
+                    onLoginTicket = { ticket -> navController.navigate("login/scan?ticket=${android.net.Uri.encode(ticket)}") },
+                )
+            }
+            composable("settings/account/devices") {
+                com.aim.feature.profile.DevicesScreen(
+                    onBack = { navController.popBackStack() },
+                    onOpenScanLogin = { navController.navigate("scan") },
+                )
+            }
+            composable(
+                route = "login/scan?ticket={ticket}",
+                arguments = listOf(androidx.navigation.navArgument("ticket") { defaultValue = "" }),
+            ) { entry ->
+                com.aim.feature.profile.ScanLoginScreen(
+                    ticket = entry.arguments?.getString("ticket").orEmpty(),
+                    onBack = { navController.popBackStack() },
                 )
             }
             composable("settings") {
@@ -354,6 +404,7 @@ private fun MainNavigation(
                 AccountSecurityScreen(
                     onBack = { navController.popBackStack() },
                     onOpenProfileInfo = { navController.navigate("profile/info") },
+                    onOpenDevices = { navController.navigate("settings/account/devices") },
                 )
             }
             composable("profile/info") {
@@ -366,7 +417,17 @@ private fun MainNavigation(
                 ProfileQrScreen(onBack = { navController.popBackStack() }, onOpenScan = { navController.navigate("scan") })
             }
             composable("settings/general") {
-                GeneralSettingsScreen(onBack = { navController.popBackStack() })
+                GeneralSettingsScreen(
+                    onBack = { navController.popBackStack() },
+                    onOpenFontSize = { navController.navigate("settings/general/font") },
+                    onOpenDiscoveryManage = { navController.navigate("settings/general/discovery") },
+                )
+            }
+            composable("settings/general/discovery") {
+                com.aim.feature.discovery.DiscoveryManageScreen(onBack = { navController.popBackStack() })
+            }
+            composable("settings/general/font") {
+                com.aim.feature.profile.FontSizeScreen(onBack = { navController.popBackStack() })
             }
             composable("settings/notifications") {
                 NotificationSettingsScreen(onBack = { navController.popBackStack() })
@@ -407,7 +468,15 @@ private fun MainNavigation(
                     appBuild = BuildConfig.VERSION_CODE.toString(),
                     envLabel = BuildConfig.AIM_ENV_LABEL,
                     onBack = { navController.popBackStack() },
+                    onOpenTerms = { navController.navigate("settings/legal/terms") },
+                    onOpenPrivacyPolicy = { navController.navigate("settings/legal/privacy") },
                 )
+            }
+            composable("settings/legal/terms") {
+                com.aim.feature.profile.UserAgreementScreen(onBack = { navController.popBackStack() })
+            }
+            composable("settings/legal/privacy") {
+                com.aim.feature.profile.PrivacyPolicyScreen(onBack = { navController.popBackStack() })
             }
             composable("calls") {
                 CallHistoryScreen(
@@ -434,7 +503,11 @@ private fun MainNavigation(
                     onStartVoiceCall = { peerID -> runWithCallPermissions(false) { viewModel.startSingle(peerID, false) } },
                     onStartVideoCall = { peerID -> runWithCallPermissions(true) { viewModel.startSingle(peerID, true) } },
                     onStartGroupCall = { groupID, video -> groupCallPicker = GroupCallRequest(groupID, video) },
-                    onOpenUser = { uid -> navController.navigate("contact/$uid") },
+                    onOpenUser = { uid ->
+                        // 点自己头像进「我的资料」，点别人进对应资料页（好友/陌生人由资料页自行区分）
+                        val self = (viewModel.session.value as? SessionState.SignedIn)?.user?.userID
+                        if (uid == self) navController.navigate("profile/info") else navController.navigate("contact/$uid")
+                    },
                 )
             }
             composable(
@@ -458,6 +531,10 @@ private fun MainNavigation(
                     onOpenChat = { conversationID -> navController.navigate("chat/$conversationID") },
                     onStartGroupCall = { gid, video -> groupCallPicker = GroupCallRequest(gid, video) },
                     onOpenGroupQr = { navController.navigate("group/$groupID/qr") },
+                    onOpenUser = { uid ->
+                        val self = (viewModel.session.value as? SessionState.SignedIn)?.user?.userID
+                        if (uid == self) navController.navigate("profile/info") else navController.navigate("contact/$uid")
+                    },
                 )
             }
             composable(
@@ -545,9 +622,12 @@ private fun MainTabs(
     onOpenSettings: () -> Unit,
     onOpenProfileInfo: () -> Unit,
     onOpenMyQr: () -> Unit,
+    onOpenAddFriend: () -> Unit,
 ) {
     var selectedTab by rememberSaveable { mutableStateOf(MainTab.CHATS.name) }
     var addFriendRequest by remember { mutableStateOf(false) }
+    // 再次点击「消息」tab：回到列表顶部（微信交互）
+    var chatsScrollTop by remember { mutableIntStateOf(0) }
     val tab = runCatching { MainTab.valueOf(selectedTab) }.getOrDefault(MainTab.CHATS)
     val saveableStateHolder = rememberSaveableStateHolder()
 
@@ -559,20 +639,19 @@ private fun MainTabs(
                         onOpenChat = onOpenChat,
                         onOpenSearch = onOpenSearch,
                         onOpenScan = onOpenScan,
-                        onAddFriend = {
-                            selectedTab = MainTab.CONTACTS.name
-                            addFriendRequest = true
-                        },
+                        scrollTopSignal = chatsScrollTop,
+                        onAddFriend = { onOpenAddFriend() },
                     )
                     MainTab.CONTACTS -> ContactsScreen(
                         onOpenChat = onOpenChat,
                         onOpenContact = onOpenContact,
                         onOpenGroup = onOpenGroup,
                         onOpenScan = onOpenScan,
+                        onOpenAddFriend = onOpenAddFriend,
                         addFriendRequest = addFriendRequest,
                         onAddFriendRequestConsumed = { addFriendRequest = false },
                     )
-                    MainTab.DISCOVERY -> DiscoveryScreen()
+                    MainTab.DISCOVERY -> DiscoveryScreen(onOpenScan = onOpenScan)
                     MainTab.PROFILE -> ProfileScreen(
                         onOpenSettings = onOpenSettings,
                         onOpenProfileInfo = onOpenProfileInfo,
@@ -586,7 +665,14 @@ private fun MainTabs(
         AimBottomBar(
             selected = tab,
             unreadCount = unreadCount,
-            onSelect = { selectedTab = it.name },
+            onSelect = { picked ->
+                // 已选中「消息」时再次点击：回到列表顶部（微信交互）
+                if (picked == MainTab.CHATS && tab == MainTab.CHATS) {
+                    chatsScrollTop++
+                } else {
+                    selectedTab = picked.name
+                }
+            },
             modifier = Modifier.align(Alignment.BottomCenter),
         )
     }
@@ -612,40 +698,72 @@ private fun AimBottomBar(
             Modifier
                 .fillMaxWidth()
                 .navigationBarsPadding()
-                .height(56.dp),
+                // 底栏给足高度：图标 + 角标 + 文字的完整高度，避免未读角标被顶边裁掉
+                .height(58.dp),
         ) {
             MainTab.entries.forEach { item ->
                 val isSelected = item == selected
                 val tint = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                val interaction = remember { MutableInteractionSource() }
+                val pressed by interaction.collectIsPressedAsState()
+                // 圆形涟漪：按住时半径从 0 向四周扩散，松手收回，圆形裁剪在格子里
+                val ripple = remember { Animatable(0f) }
+                LaunchedEffect(pressed) {
+                    if (pressed) {
+                        ripple.snapTo(0f)
+                        ripple.animateTo(1f, tween(durationMillis = 320))
+                    } else {
+                        ripple.animateTo(0f, tween(durationMillis = 260))
+                    }
+                }
+                val rippleColor = MaterialTheme.colorScheme.onSurfaceVariant
                 Box(
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxHeight()
-                        .clickable(onClick = { onSelect(item) }),
+                        .clipToBounds()
+                        .clickable(
+                            interactionSource = interaction,
+                            // 关掉默认方块灰底，用自己的圆形水波纹
+                            indication = null,
+                            onClick = { onSelect(item) },
+                        ),
                     contentAlignment = Alignment.Center,
                 ) {
-                    Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
-                        Box {
-                            Icon(
-                                tabIcon(item),
-                                contentDescription = item.label,
-                                tint = tint,
-                                modifier = Modifier.size(24.dp),
+                    Canvas(Modifier.matchParentSize()) {
+                        if (ripple.value > 0.001f) {
+                            val maxRadius = size.height * 0.5f
+                            drawCircle(
+                                color = rippleColor.copy(alpha = 0.11f * (1f - 0.4f * ripple.value)),
+                                radius = maxRadius * ripple.value,
+                                center = Offset(size.width / 2f, size.height * 0.46f),
                             )
-                            if (item == MainTab.CHATS && unreadCount > 0) {
-                                AimBadge(
-                                    count = unreadCount,
-                                    modifier = Modifier.offset(x = 11.dp, y = (-7).dp),
-                                )
-                            }
                         }
-                        Spacer(Modifier.height(3.dp))
+                    }
+                    Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
+                        Icon(
+                            tabIcon(item),
+                            contentDescription = item.label,
+                            tint = tint,
+                            modifier = Modifier.size(23.dp),
+                        )
+                        // 图标与文字贴近（微信约 2dp），别拉太开
+                        Spacer(Modifier.height(1.dp))
                         Text(
                             item.label,
                             color = tint,
-                            fontSize = 11.sp,
+                            fontSize = 10.5.sp,
                             fontWeight = if (isSelected) FontWeight.Medium else FontWeight.Normal,
                             maxLines = 1,
+                        )
+                    }
+                    if (item == MainTab.CHATS && unreadCount > 0) {
+                        // 角标锚在整格顶部而不是图标上，距离底栏顶边固定 6dp，数字不会被裁掉
+                        AimBadge(
+                            count = unreadCount,
+                            modifier = Modifier
+                                .align(Alignment.TopCenter)
+                                .offset(x = 15.dp, y = 6.dp),
                         )
                     }
                 }

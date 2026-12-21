@@ -9,6 +9,8 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.DeleteSweep
+import androidx.compose.material.icons.rounded.Hearing
+import androidx.compose.material.icons.rounded.Wallpaper
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -32,6 +34,7 @@ fun ChatSettingsScreen(
 ) {
     val s by viewModel.state.collectAsState()
     var showClearConfirm by remember { mutableStateOf(false) }
+    var showBgPicker by remember { mutableStateOf(false) }
 
     Column(Modifier.fillMaxSize()) {
         AimTopBar(title = "聊天", onBack = onBack)
@@ -47,6 +50,24 @@ fun ChatSettingsScreen(
             AimSettingsGroup(
                 items = listOf(
                     AimSettingItem(
+                        icon = Icons.Rounded.Wallpaper,
+                        title = "聊天背景",
+                        value = com.aim.core.design.components.AIM_CHAT_BACKGROUND_PRESETS.getOrElse(s.defaultBackground) { "默认" },
+                        onClick = { showBgPicker = true },
+                    ),
+                    AimSettingItem(
+                        icon = Icons.Rounded.Hearing,
+                        title = "听筒模式",
+                        value = if (s.earpieceMode) "开" else "关",
+                        onClick = { viewModel.setEarpieceMode(!s.earpieceMode) },
+                    ),
+                ),
+                footer = "聊天背景仅在本机生效；单会话可单独设置，未设置时使用这里的默认背景。听筒模式下语音消息贴近耳朵播放，关闭后外放。",
+                modifier = Modifier.padding(bottom = 18.dp),
+            )
+            AimSettingsGroup(
+                items = listOf(
+                    AimSettingItem(
                         icon = Icons.Rounded.DeleteSweep,
                         title = "清空本机聊天记录",
                         value = if (s.busy) "正在清理…" else "${s.conversationCount} 个会话",
@@ -57,6 +78,19 @@ fun ChatSettingsScreen(
             )
             Spacer(Modifier.height(24.dp))
         }
+    }
+
+    if (showBgPicker) {
+        com.aim.core.design.components.AimChatBackgroundDialog(
+            current = s.defaultBackground,
+            title = "默认聊天背景",
+            description = "对所有未单独设置背景的会话生效，仅在本机保存。",
+            onDismiss = { showBgPicker = false },
+            onPick = { index ->
+                showBgPicker = false
+                viewModel.setDefaultBackground(index)
+            },
+        )
     }
 
     if (showClearConfirm) {

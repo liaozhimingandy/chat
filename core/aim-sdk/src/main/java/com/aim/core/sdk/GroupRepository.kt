@@ -33,6 +33,7 @@ data class GroupDetailState(
 @Singleton
 class GroupRepository @Inject constructor(
     private val sdk: AimSdkManager,
+    private val dissolvedRegistry: GroupDissolvedRegistry,
 ) {
     private val _state = MutableStateFlow(GroupsState())
     val state: StateFlow<GroupsState> = _state.asStateFlow()
@@ -54,6 +55,14 @@ class GroupRepository @Inject constructor(
         }
         scope.launch {
             sdk.events.collectLatest { event ->
+                if (event is AimSdkEvent.Group) {
+                    val gid = event.groupID.ifBlank { event.data.groupID }
+                    when (event.type) {
+                        // 群解散、被管理员移出：会话保留只读
+                        "im.group.dismissed" -> dissolvedRegistry.markDissolved(sdk.currentUserID(), gid, event.data.groupName)
+                        "im.group.joined_deleted" -> dissolvedRegistry.markKicked(sdk.currentUserID(), gid, event.data.groupName)
+                    }
+                }
                 val refresh = when (event) {
                     is AimSdkEvent.Group -> event.type in setOf(
                         "im.group.joined_added", "im.group.joined_deleted", "im.group.dismissed",
@@ -108,8 +117,10 @@ class GroupRepository @Inject constructor(
     }
 
     suspend fun createGroup(groupName: String, memberUserIDs: List<String>): Result<GroupInfo> = runCatching {
-        // 建群允许空群名：服务端不校验群名，未命名群由界面运行时显示「群聊（人数）」，不写进群名
-        val name = groupName.trim()
+        // 建群允许空群名：服务端不校验群名，未命名群由界面运行时显示「群聊（人数）」，不写进群名。
+        // 但当前 Go SDK 的 im.createGroup 绑定仍要求 groupName 非空（"im.createGroup requires groupName"），
+        // 所以空名时传一个空格占位：服务端存的是空白，所有界面按 isBlank 处理成「未设置 / 群聊（人数）」。
+        val name = groupName.trim().ifBlank { " " }
         val uid = sdk.currentUserID()
         val members = memberUserIDs.map { it.trim() }.filter { it.isNotBlank() && it != uid }.distinct()
         val created = sdk.ensureClient().im.createGroup(name, members)
@@ -119,7 +130,9 @@ class GroupRepository @Inject constructor(
     }
 
     suspend fun updateGroup(groupID: String, name: String? = null, faceURL: String? = null, introduction: String? = null, notification: String? = null): Result<Unit> = runCatching {
-        sdk.ensureClient().im.updateGroup(groupID, name, faceURL, introduction, notification)
+        // 清空群名同样受阻于 SDK/服务端的「群名不能为空」，用空格占位，界面按空白显示「未设置」
+        val normalizedName = name?.let { it.trim().ifBlank { " " } }
+        sdk.ensureClient().im.updateGroup(groupID, normalizedName, faceURL, introduction, notification)
         refresh()
         loadDetail(groupID)
     }
@@ -137,12 +150,23 @@ class GroupRepository @Inject constructor(
     }
 
     suspend fun quit(groupID: String): Result<Unit> = runCatching {
-        sdk.ensureClient().im.quitGroup(groupID)
+        // 自己退群与「解散/被移出」不同：会话和聊天记录一并删除，不留只读入口
+        val uid = sdk.currentUserID()
+        dissolvedRegistry.markSelfQuit(groupID)
+        val client = sdk.ensureClient()
+        client.im.quitGroup(groupID)
+        runCatching { client.im.clearConversation("sg_$groupID") }
+        dissolvedRegistry.forget(uid, groupID)
         refresh()
     }
 
     suspend fun dismiss(groupID: String): Result<Unit> = runCatching {
+        val knownName = _detail.value.group?.takeIf { it.groupID == groupID }?.groupName
+            ?: _state.value.groups.firstOrNull { it.groupID == groupID }?.groupName
+        val uid = sdk.currentUserID()
         sdk.ensureClient().im.dismissGroup(groupID)
+        // 解散后会话要保留（只读可查历史），先记进注册表，避免 SDK 删会话后入口一起消失
+        dissolvedRegistry.markDissolved(uid, groupID, knownName)
         refresh()
     }
 

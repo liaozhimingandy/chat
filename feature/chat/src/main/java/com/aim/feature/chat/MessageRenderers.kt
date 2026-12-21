@@ -1,6 +1,5 @@
 package com.aim.feature.chat
 
-import android.content.Intent
 import android.net.Uri
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -78,6 +77,7 @@ import com.aim.core.model.ChatMessage
 import com.aim.core.model.MessageBody
 import com.aim.core.model.MessageContent
 import com.aim.core.model.MessageStatus
+import com.aim.core.navigation.LinkRouter
 import kotlin.math.roundToInt
 
 @Composable
@@ -95,6 +95,8 @@ fun ChatMessageRow(
     onAvatarClick: ((String) -> Unit)? = null,
     /** 长文本“更多”入口：(发送者名称, 全文内容) */
     onExpandText: ((String, String) -> Unit)? = null,
+    /** 单聊对方标题，用于服务端没带 senderNickname 的消息（如通话记录）兜底头像/名字，避免露出用户 ID */
+    peerName: String = "",
 ) {
     val body = remember(message.clientMsgID, message.content, message.contentType) { message.body }
     if (body is MessageBody.Notice) {
@@ -130,11 +132,20 @@ fun ChatMessageRow(
     }
     // 图片自带圆角外观，走裸内容模式，气泡不再叠底色和内边距（否则图片四周会出现气泡色空隙）。
     val bareMedia = body is MessageBody.Image
+    // 通话记录等系统类消息服务端不回 nickname，直接拿 sendID 当前两个字会露出用户 ID（如 "AI"）。
+    // 兜底顺序：对方昵称（单聊用会话标题）→ 自己显示「我」→ 最后才退回 sendID。
+    val senderLabel = message.senderNickname.ifBlank {
+        when {
+            isMine -> "我"
+            !isGroup && peerName.isNotBlank() -> peerName
+            else -> message.sendID
+        }
+    }
     AimMessageBubble(
         isMine = isMine,
-        avatarName = message.senderNickname.ifBlank { message.sendID },
+        avatarName = senderLabel,
         avatarUrl = message.senderFaceURL,
-        senderName = if (isGroup && !isMine) message.senderNickname.ifBlank { message.sendID } else null,
+        senderName = if (isGroup && !isMine) senderLabel else null,
         showAvatar = true,
         footer = footer,
         bareContent = bareMedia,
@@ -196,10 +207,9 @@ private fun MessageBodyContent(
         is MessageBody.File -> FileMessage(body, onDownloadFile)
         is MessageBody.Location -> Row(
             modifier = Modifier.clickable {
-                runCatching {
-                    val uri = Uri.parse("geo:${body.latitude},${body.longitude}?q=${body.latitude},${body.longitude}(${Uri.encode(body.description)})")
-                    context.startActivity(Intent(Intent.ACTION_VIEW, uri))
-                }
+                // 位置消息统一走 LinkRouter：geo: 协议交给系统地图应用
+                val geo = "geo:${body.latitude},${body.longitude}?q=${body.latitude},${body.longitude}(${Uri.encode(body.description)})"
+                LinkRouter.open(context, geo)
             },
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -494,6 +504,25 @@ private fun VoiceMessage(messageKey: String, body: MessageBody.Voice, isMine: Bo
             if (unread && error == null && !playing) {
                 Spacer(Modifier.width(5.dp))
                 Box(Modifier.size(7.dp).clip(CircleShape).background(MaterialTheme.colorScheme.error))
+            }
+            // 播放中显示倍速胶囊，点一下切换 1× → 1.5× → 2×（微信倍速）
+            if (isCurrent && playing) {
+                Spacer(Modifier.width(6.dp))
+                val speedLabel = when {
+                    voiceState.speed >= 1.95f -> "2×"
+                    voiceState.speed >= 1.45f -> "1.5×"
+                    else -> "1×"
+                }
+                Text(
+                    text = speedLabel,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = contentColor,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(contentColor.copy(alpha = 0.16f))
+                        .clickable { AimVoicePlayer.cycleSpeed() }
+                        .padding(horizontal = 5.dp, vertical = 2.dp),
+                )
             }
         }
         Spacer(Modifier.height(5.dp))

@@ -17,6 +17,53 @@ data class AppSession(
     val nickname: String = "",
     val faceURL: String = "",
     val expiresAt: Long = 0,
+    /** AIM Refresh Token：只保存在 Keystore 加密的 SessionVault 里，用于 Access Token 过期后自动续期。 */
+    val refreshToken: String = "",
+    /** 登录时使用的稳定设备 ID（服务端 devices.device_id），刷新与设备管理都依赖它。 */
+    val deviceId: String = "",
+)
+
+/** AIM Server 签发的一对 Token（Logto 换取的 AIM 凭证，或者扫码授权后目标设备领取的凭证）。 */
+data class AimTokens(
+    val userID: String,
+    val deviceID: String,
+    val accessToken: String,
+    val refreshToken: String,
+    val expiresIn: Long = 0,
+    val refreshExpiresIn: Long = 0,
+)
+
+/** 认证中心设备列表项（GET /auth/devices）。 */
+data class AimDevice(
+    val deviceID: String,
+    val deviceType: String,
+    val deviceName: String,
+    val platform: String,
+    val lastActiveAt: String,
+    val status: String,
+    val isCurrent: Boolean,
+) {
+    val typeLabel: String
+        get() = when (deviceType) {
+            "android" -> "Android"
+            "ios" -> "iOS"
+            "web" -> "网页"
+            "desktop" -> "桌面端"
+            else -> deviceType.ifBlank { "未知设备" }
+        }
+}
+
+/** 扫码登录时展示给移动端用户的目标设备信息（POST /auth/qr/scan 的返回）。 */
+data class QrLoginTarget(
+    val qrLoginID: String,
+    val status: String,
+    val deviceType: String,
+    val deviceName: String,
+    val platform: String,
+    val osVersion: String,
+    val appVersion: String,
+    val requestedAt: String,
+    val expiresIn: Long,
 )
 
 data class ServerConfig(
@@ -71,6 +118,10 @@ data class ConversationItem(
     val previewTime: Long = 0,
     val failed: Boolean = false,
     val memberNames: List<String> = emptyList(),
+    // 已解散的群聊仍保留会话入口，只能查看历史消息（微信行为）
+    val dissolved: Boolean = false,
+    // 手动「标为未读」：无新消息时也保持一个红点
+    val manualUnread: Boolean = false,
 )
 
 data class Friend(
@@ -209,6 +260,15 @@ data class ChatMessage(
     val body: MessageBody get() = MessageContent.decode(this)
     val preview: String get() = MessageContent.preview(this)
 }
+
+/**
+ * 已不参与、但保留会话入口的群（微信行为）：可以进入查看/搜索历史消息，不能发消息。
+ * - [kicked] = true 表示被管理员移出；false 表示群已解散。
+ */
+data class RetainedGroup(
+    val name: String = "",
+    val kicked: Boolean = false,
+)
 
 data class MessagePage(
     val messages: List<ChatMessage>,

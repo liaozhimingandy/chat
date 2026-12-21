@@ -198,12 +198,15 @@ class AimSdkManager @Inject constructor(
         val c = client
         loginUserID = ""
         _identity.value = null
+        // 必须先 detach：SDK 的 AIMCore.close() 在「事件通道被关闭、仍有挂起接收者」时会把
+        // ClosedReceiveChannelException 抛到它自己的协程里，宿主側 try/catch 接不到，会直接崩溃。
+        // 先停掉我们的事件采集，close 时就没有挂起接收者。
+        eventAdapter.detach()
         if (c != null) {
             runCatching { withTimeout(8_000) { c.logout() } }
             runCatching { withTimeout(8_000) { c.close() } }
         }
         try { mediaEngine?.release() } catch (_: Throwable) { }
-        eventAdapter.detach()
         synchronized(stateLock) {
             lifecycle?.uninstall()
             lifecycle = null

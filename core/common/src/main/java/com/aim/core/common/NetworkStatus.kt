@@ -13,14 +13,14 @@ import kotlinx.coroutines.flow.asStateFlow
  *
  * 只回答“这台手机当前有没有可用网络”，不关心 SDK 的登录/连接状态：
  * 断网时 SDK 会自己进入重连流程，界面只需要根据这里的结果展示/收起横幅。
- * 判定同时要求 NET_CAPABILITY_INTERNET 与 NET_CAPABILITY_VALIDATED，
- * 避免连上了 Wi-Fi 但需要网页认证、或飞行模式切换过程中误报“有网”。
+ * 判定只看 NET_CAPABILITY_INTERNET（是否真的连上了网络），不再要求 VALIDATED：
+ * 后者依赖 Google 联网校验，在国内网络和模拟器上恒为 false，会把正常联网误报成断网。
  */
 object NetworkStatus {
 
     private val _online = MutableStateFlow(true)
 
-    /** true = 有可用网络；false = 无网络（飞行模式、断网、Wi-Fi 无外网）。 */
+    /** true = 有可用网络；false = 无网络（飞行模式、断网、Wi-Fi 未连接）。 */
     val online: StateFlow<Boolean> = _online.asStateFlow()
 
     @Volatile
@@ -43,16 +43,18 @@ object NetworkStatus {
                 }
 
                 override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
-                    _online.value = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
-                        caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+                    _online.value = hasInternet(caps)
                 }
             })
         }
     }
 
-    private fun currentlyOnline(cm: ConnectivityManager): Boolean {
-        val caps = runCatching { cm.getNetworkCapabilities(cm.activeNetwork) }.getOrNull() ?: return false
-        return caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+    private fun hasInternet(caps: NetworkCapabilities?): Boolean {
+        if (caps == null) return false
+        return caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) ||
             caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
     }
+
+    private fun currentlyOnline(cm: ConnectivityManager): Boolean =
+        hasInternet(runCatching { cm.getNetworkCapabilities(cm.activeNetwork) }.getOrNull())
 }

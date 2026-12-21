@@ -35,6 +35,10 @@ data class ContactsUiState(
     val message: String? = null,
     val error: String? = null,
     val busy: Boolean = false,
+    /** 添加朋友时先查到的对方公开资料，非空时界面进入「确认发送申请」步骤 */
+    val lookupTarget: AimUser? = null,
+    val lookupBusy: Boolean = false,
+    val lookupError: String? = null,
     /** groupID -> 成员前 4 人的 (昵称, 头像)，用于拼群头像 */
     val groupAvatars: Map<String, List<Pair<String, String>>> = emptyMap(),
 )
@@ -51,6 +55,9 @@ class ContactsViewModel @Inject constructor(
     private val message = MutableStateFlow<String?>(null)
     private val error = MutableStateFlow<String?>(null)
     private val busy = MutableStateFlow(false)
+    private val lookupTarget = MutableStateFlow<AimUser?>(null)
+    private val lookupBusy = MutableStateFlow(false)
+    private val lookupError = MutableStateFlow<String?>(null)
 
     val state: StateFlow<ContactsUiState> = combine(contactsRepo.state, groupRepo.state, tab, query) { c, g, t, q ->
         Triple(c to g, t, q)
@@ -77,6 +84,12 @@ class ContactsViewModel @Inject constructor(
             ui.copy(self = (session as? SessionState.SignedIn)?.user)
         }.combine(groupAvatarRepo.avatars) { ui, avatars ->
             ui.copy(groupAvatars = avatars)
+        }.combine(lookupTarget) { ui, target ->
+            ui.copy(lookupTarget = target)
+        }.combine(lookupBusy) { ui, b ->
+            ui.copy(lookupBusy = b)
+        }.combine(lookupError) { ui, e ->
+            ui.copy(lookupError = e)
         }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), ContactsUiState())
 
     init {
@@ -101,11 +114,38 @@ class ContactsViewModel @Inject constructor(
     fun setQuery(q: String) { query.value = q }
     fun clearMessage() { message.value = null; error.value = null }
 
+    /** 第一步：按 AIM ID 拉对方公开资料，先展示再让用户决定是否发申请（对齐微信「添加到通讯录」） */
+    fun lookupUser(userID: String) {
+        viewModelScope.launch {
+            lookupBusy.value = true
+            lookupError.value = null
+            contactsRepo.lookupUser(userID)
+                .onSuccess { lookupTarget.value = it }
+                .onFailure { lookupTarget.value = null; lookupError.value = it.message }
+            lookupBusy.value = false
+        }
+    }
+
+    /** 退回输入 ID 那一步 */
+    fun clearLookup() {
+        lookupTarget.value = null
+        lookupError.value = null
+    }
+
+    /** 只清错误提示：用户重新输入时立刻收起红字 */
+    fun clearLookupError() {
+        lookupError.value = null
+    }
+
     fun addFriend(userID: String, reqMsg: String) {
         viewModelScope.launch {
             busy.value = true
             contactsRepo.addFriend(userID, reqMsg)
-                .onSuccess { message.value = "好友申请已发送"; error.value = null }
+                .onSuccess {
+                    message.value = "好友申请已发送"
+                    error.value = null
+                    lookupTarget.value = null
+                }
                 .onFailure { error.value = it.message }
             busy.value = false
         }

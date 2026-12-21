@@ -34,10 +34,22 @@ class AppViewModel @Inject constructor(
         viewModelScope.launch {
             settings.serverConfig.collect { AimRuntimeConfig.mediaBaseUrl = it.apiUrl }
         }
+        // 听筒模式：语音消息播放路由跟随设置
+        viewModelScope.launch {
+            settings.earpieceMode.collect { com.aim.core.common.AimVoicePlayer.setEarpieceMode(it) }
+        }
     }
     val session: StateFlow<SessionState> = auth.state
     val calls: StateFlow<CallsState> = callRepo.state
     val themeMode: StateFlow<String> = settings.themeMode.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), "system")
+    /** 全局字号缩放（微信「通用 → 字体大小」） */
+    val fontScale: StateFlow<Float> = settings.fontScale.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 1f)
+    /** 关怀模式（微信「设置 → 关怀模式」）：开启后全局字号放大到 130% */
+    val careMode: StateFlow<Boolean> = settings.careMode.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
+    /** 实际生效的字号：关怀模式优先于手动字号 */
+    val effectiveFontScale: StateFlow<Float> = kotlinx.coroutines.flow.combine(settings.careMode, settings.fontScale) { care, scale ->
+        if (care) 1.3f else scale
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 1f)
     val totalUnread: StateFlow<Int> = conversations.state.map { it.totalUnread }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 0)
 
     fun logoutCurrentSession() { viewModelScope.launch { runCatching { auth.logout() } } }

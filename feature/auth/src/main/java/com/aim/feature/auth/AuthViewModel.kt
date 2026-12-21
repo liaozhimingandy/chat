@@ -26,6 +26,8 @@ data class AuthFormState(
     val nickname: String = "",
     val token: String = "",
     val busy: Boolean = false,
+    /** 登录前必须勾选《用户协议》《隐私政策》 */
+    val privacyAccepted: Boolean = false,
     val showServerConfig: Boolean = false,
     val apiUrl: String = SettingsStore.DEFAULT_API,
     val wsUrl: String = SettingsStore.DEFAULT_WS,
@@ -65,6 +67,12 @@ class AuthViewModel @Inject constructor(
     fun setUserID(v: String) { form.value = form.value.copy(userID = v) }
     fun setNickname(v: String) { form.value = form.value.copy(nickname = v) }
     fun setToken(v: String) { form.value = form.value.copy(token = v) }
+    fun setPrivacyAccepted(v: Boolean) {
+        form.value = form.value.copy(privacyAccepted = v, message = if (v) null else form.value.message)
+    }
+    fun requirePrivacyConsent() {
+        form.value = form.value.copy(message = "请先阅读并同意《用户协议》和《隐私政策》")
+    }
     fun toggleServerConfig() { form.value = form.value.copy(showServerConfig = !form.value.showServerConfig, message = null) }
     fun setApiUrl(v: String) { form.value = form.value.copy(apiUrl = v) }
     fun setWsUrl(v: String) { form.value = form.value.copy(wsUrl = v) }
@@ -85,6 +93,10 @@ class AuthViewModel @Inject constructor(
     fun login() {
         val f = form.value
         if (f.busy) return
+        if (!f.privacyAccepted) {
+            requirePrivacyConsent()
+            return
+        }
         form.value = f.copy(busy = true, message = null, info = null)
         viewModelScope.launch {
             val result = when (f.mode) {
@@ -116,6 +128,34 @@ class AuthViewModel @Inject constructor(
             val r = auth.switchAccount(userID)
             form.value = form.value.copy(busy = false, message = r.exceptionOrNull()?.message)
         }
+    }
+
+    /**
+     * Logto 登录（Android 唯一允许的账户登录方式）。
+     * 成功后本地只保存 AIM Token；Logto Token 只用于一次服务端交换。
+     */
+    fun loginWithLogto(activity: android.app.Activity) {
+        if (form.value.busy) return
+        if (!form.value.privacyAccepted) {
+            requirePrivacyConsent()
+            return
+        }
+        form.value = form.value.copy(busy = true, message = null, info = null)
+        viewModelScope.launch {
+            val version = runCatching {
+                activity.packageManager.getPackageInfo(activity.packageName, 0).versionName.orEmpty()
+            }.getOrDefault("")
+            val result = auth.loginWithLogto(activity, version)
+            form.value = form.value.copy(
+                busy = false,
+                message = result.exceptionOrNull()?.message,
+                info = if (result.isSuccess) "Logto 登录成功" else null,
+            )
+        }
+    }
+
+    fun onLogtoUnavailable() {
+        form.value = form.value.copy(message = "无法打开 Logto 登录页：当前界面不是 Activity")
     }
 
     fun retryBootstrap() {

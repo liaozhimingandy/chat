@@ -27,6 +27,8 @@ data class ContactsState(
     val friends: List<Friend> = emptyList(),
     val requests: List<FriendRequest> = emptyList(),
     val blacklist: List<AimUser> = emptyList(),
+    /** 好友列表是否真正拉取过一次：没拉到之前不能把私聊误判成「陌生人消息」 */
+    val loaded: Boolean = false,
 )
 
 @Singleton
@@ -78,11 +80,26 @@ class ContactRepository @Inject constructor(
             val requests = client.im.friendApplications().map { it.toAppModel() }
             val blacklist = client.im.blacklist().map { it.toAppModel() }
             if (sdk.currentUserID() != uid) return
-            _state.value = ContactsState(loading = false, error = null, friends = friends, requests = requests, blacklist = blacklist)
+            _state.value = ContactsState(loading = false, error = null, friends = friends, requests = requests, blacklist = blacklist, loaded = true)
         } catch (e: Throwable) {
             if (sdk.currentUserID() != uid) return
             _state.value = _state.value.copy(loading = false, error = sdk.mapError(e).message)
         }
+    }
+
+    /**
+     * 按 AIM ID 预查询对方公开资料（昵称、头像），用于添加好友前先给用户看一眼。
+     * 只读公开字段，不涉及备注/标签等好友私有数据。
+     */
+    suspend fun lookupUser(userID: String): Result<AimUser> = runCatching {
+        val uid = sdk.currentUserID()
+        val target = userID.trim()
+        if (target.isBlank()) throw com.aim.core.common.AimError(1001, "请输入对方 AIM ID")
+        if (target == uid) throw com.aim.core.common.AimError(1001, "不能添加自己为好友")
+        val info = runCatching { sdk.ensureClient().user.usersInfo(listOf(target)) }.getOrNull()
+            ?.firstOrNull { it.userID == target }
+            ?: throw com.aim.core.common.AimError(1002, "没有找到 AIM ID 为「$target」的用户")
+        AimUser(userID = info.userID, nickname = info.nickname, faceURL = info.faceURL, createTime = 0L)
     }
 
     suspend fun addFriend(toUserID: String, reqMsg: String): Result<Unit> = runCatching {

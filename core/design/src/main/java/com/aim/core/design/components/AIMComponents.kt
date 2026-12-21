@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -46,6 +47,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -273,13 +275,13 @@ fun AimSecondaryButton(
         modifier = modifier.height(46.dp),
         shape = AimShapes.md,
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-        contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 16.dp),
+        contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 10.dp),
     ) {
         if (icon != null) {
             Icon(icon, contentDescription = null, modifier = Modifier.size(18.dp))
             Spacer(Modifier.width(6.dp))
         }
-        Text(text, fontWeight = FontWeight.Medium)
+        Text(text, fontWeight = FontWeight.Medium, maxLines = 1, softWrap = false, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
     }
 }
 
@@ -357,12 +359,27 @@ fun AimTopBar(
     title: String,
     subtitle: String? = null,
     onBack: (() -> Unit)? = null,
+    titleSuffix: String? = null,
     actions: @Composable () -> Unit = {},
 ) {
     TopAppBar(
         title = {
             Column {
-                Text(title, style = MaterialTheme.typography.titleLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                if (titleSuffix.isNullOrBlank()) {
+                    Text(title, style = MaterialTheme.typography.titleLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                } else {
+                    // 尾巴（如群人数）单独排版，标题被省略号截断时也不会把它吞掉
+                    Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                        Text(
+                            title,
+                            style = MaterialTheme.typography.titleLarge,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false),
+                        )
+                        Text(titleSuffix, style = MaterialTheme.typography.titleLarge, maxLines = 1)
+                    }
+                }
                 if (!subtitle.isNullOrBlank()) {
                     Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
@@ -432,24 +449,36 @@ fun AimCenteredTopBar(
     }
 }
 
-/** Circular unread badge: fixed-size circle, counts above 99 collapse to "99+". */
+/** Circular unread badge: counts above 99 collapse to "99+".
+ *  免打扰会话与微信一致：只显示一个小红点，不显示数字。
+ *  胶囊式自适应宽度（最小 18dp，随字数加宽），大字号下数字也不会被圆形裁掉。 */
 @Composable
 fun AimBadge(count: Int, muted: Boolean = false, modifier: Modifier = Modifier) {
     if (count <= 0) return
-    val bg = if (muted) MaterialTheme.colorScheme.outline else AimColor.Danger
+    if (muted) {
+        Box(
+            modifier = modifier
+                .size(9.dp)
+                .clip(CircleShape)
+                .background(AimColor.Danger),
+        )
+        return
+    }
     val label = if (count > 99) "99+" else count.toString()
     Box(
         modifier = modifier
-            .size(18.dp)
-            .clip(CircleShape)
-            .background(bg),
+            .heightIn(min = 18.dp)
+            .widthIn(min = 18.dp)
+            .clip(RoundedCornerShape(9.dp))
+            .background(AimColor.Danger)
+            .padding(horizontal = 5.dp, vertical = 1.dp),
         contentAlignment = Alignment.Center,
     ) {
         Text(
             label,
             color = Color.White,
-            fontSize = if (label.length > 2) 8.sp else 9.5.sp,
-            lineHeight = if (label.length > 2) 9.sp else 11.sp,
+            fontSize = 10.sp,
+            lineHeight = 12.sp,
             fontWeight = FontWeight.Bold,
             maxLines = 1,
             softWrap = false,
@@ -522,6 +551,16 @@ fun AimErrorState(message: String, onRetry: (() -> Unit)? = null, modifier: Modi
 
 enum class AimBannerTone { INFO, WARNING, ERROR, SUCCESS }
 
+/** 只用于「看完就收起」的按钮文案；带这个文案的提示条会自动消失。 */
+private const val AUTO_DISMISS_LABEL = "关闭"
+
+/**
+ * 提示条（成功 / 警告 / 错误）。
+ *
+ * 「关闭」这类一次性提示默认在 [com.aim.core.common.AimHints.durationMs]（默认 2s）后自动消失，
+ * 不需要用户手动点关闭；带其它动作按钮（例如「去开启」「重试」）的可长期停留。
+ * 自动消失时长可在构建时统一配置，见 `gradle.properties` 的 `aimHintDurationMs`。
+ */
 @Composable
 fun AimInfoBanner(
     text: String,
@@ -529,7 +568,15 @@ fun AimInfoBanner(
     tone: AimBannerTone = AimBannerTone.INFO,
     actionLabel: String? = null,
     onAction: (() -> Unit)? = null,
+    autoDismissMs: Int = if (actionLabel == AUTO_DISMISS_LABEL) com.aim.core.common.AimHints.durationMs else 0,
 ) {
+    // 一次性提示：到时间自己收起来，用户不用手动关
+    if (autoDismissMs > 0 && onAction != null) {
+        LaunchedEffect(text, autoDismissMs) {
+            kotlinx.coroutines.delay(autoDismissMs.toLong())
+            onAction.invoke()
+        }
+    }
     val (bg, fg) = when (tone) {
         AimBannerTone.INFO -> MaterialTheme.colorScheme.primaryContainer to MaterialTheme.colorScheme.onPrimaryContainer
         AimBannerTone.WARNING -> Color(0xFFFFF4E5) to Color(0xFF8A4B00)
@@ -547,12 +594,15 @@ fun AimInfoBanner(
 }
 
 /**
- * 微信风格的网络状态横幅：通栏浅色细条，位于标题下方、列表上方。
+ * 微信风格的网络状态横幅：通栏浅红色细条，位于标题下方、列表上方。
  * 高度随内容自适应，不遮挡列表；网络恢复后由调用方收起。
  */
 @Composable
 fun AimNetworkBanner(text: String, modifier: Modifier = Modifier) {
-    Surface(modifier = modifier.fillMaxWidth(), color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f)) {
+    // 浅红底 + 深红字（微信断网提示），跟随深浅色主题
+    val bg = MaterialTheme.colorScheme.errorContainer
+    val fg = MaterialTheme.colorScheme.onErrorContainer
+    Surface(modifier = modifier.fillMaxWidth(), color = bg) {
         Row(
             modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 7.dp),
             horizontalArrangement = Arrangement.Center,
@@ -562,10 +612,10 @@ fun AimNetworkBanner(text: String, modifier: Modifier = Modifier) {
                 Icons.Rounded.ErrorOutline,
                 contentDescription = null,
                 modifier = Modifier.size(14.dp),
-                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                tint = fg,
             )
             Spacer(Modifier.width(6.dp))
-            Text(text, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(text, style = MaterialTheme.typography.bodySmall, color = fg)
         }
     }
 }
@@ -681,17 +731,18 @@ private fun AimSettingRowContent(item: AimSettingItem) {
             style = MaterialTheme.typography.bodyLarge,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f, fill = false),
+            // 标题吃掉剩余空间：右侧的箭头 / 开关 / 勾 / 值一律贴最右（微信设置页效果）
+            modifier = Modifier.weight(1f),
         )
-        Spacer(Modifier.width(8.dp))
         if (item.value != null) {
+            Spacer(Modifier.width(8.dp))
             Text(
                 item.value,
                 style = MaterialTheme.typography.bodyMedium,
                 color = item.valueColor ?: MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f, fill = false),
+                modifier = Modifier.widthIn(max = 150.dp),
                 textAlign = androidx.compose.ui.text.style.TextAlign.End,
             )
         }

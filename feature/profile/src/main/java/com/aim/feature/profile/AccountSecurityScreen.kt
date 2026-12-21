@@ -15,6 +15,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Logout
 import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.Person
+import androidx.compose.material.icons.rounded.Devices
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Switch
@@ -49,6 +50,7 @@ import com.aim.core.sdk.SessionState
 fun AccountSecurityScreen(
     onBack: () -> Unit,
     onOpenProfileInfo: () -> Unit,
+    onOpenDevices: () -> Unit = {},
     viewModel: ProfileViewModel = hiltViewModel(),
 ) {
     val s by viewModel.state.collectAsState()
@@ -83,6 +85,7 @@ fun AccountSecurityScreen(
                 items = listOf(
                     AimSettingItem(Icons.Rounded.Person, "个人资料", onClick = onOpenProfileInfo),
                     AimSettingItem(Icons.Rounded.Key, "更新访问令牌", onClick = { token = ""; showTokenDialog = true }),
+                    AimSettingItem(Icons.Rounded.Devices, "登录设备管理", onClick = onOpenDevices),
                 ),
                 modifier = Modifier.padding(bottom = 18.dp),
             )

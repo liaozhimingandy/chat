@@ -12,7 +12,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
@@ -37,6 +36,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import com.aim.core.design.components.AimLinkedText
+import com.aim.core.navigation.LinkRouter
 
 /** 排版后超过该行数即视为“刷屏”长消息 */
 private const val LONG_TEXT_LINES = 9
@@ -58,15 +59,21 @@ fun TextMessageContent(
     // -1 表示尚未测量；测量到的行数用于判断是否属于长消息
     var laidOutLines by remember(text) { mutableIntStateOf(-1) }
     val collapsed = laidOutLines > LONG_TEXT_LINES
+    val context = LocalContext.current
     Column {
-        Text(
+        AimLinkedText(
             text = text,
             style = MaterialTheme.typography.bodyLarge,
+            // 气泡底色（自己的是主色、对方的是白底）由 LocalContentColor 跟随，链接同色加下划线
+            color = androidx.compose.material3.LocalContentColor.current,
+            linkColor = androidx.compose.material3.LocalContentColor.current,
             maxLines = if (collapsed) COLLAPSED_LINES else Int.MAX_VALUE,
             overflow = if (collapsed) TextOverflow.Ellipsis else TextOverflow.Clip,
             onTextLayout = { result ->
                 if (laidOutLines < 0) laidOutLines = result.lineCount
             },
+            // 消息里的普通链接统一交给 LinkRouter：默认在 AIM 内置浏览器打开
+            onOpenUrl = { url -> LinkRouter.open(context, url) },
         )
         if (collapsed) {
             Spacer(Modifier.height(2.dp))
@@ -130,9 +137,12 @@ fun FullTextPageDialog(
                         .verticalScroll(rememberScrollState())
                         .padding(horizontal = 16.dp, vertical = 12.dp),
                 ) {
-                    SelectionContainer {
-                        Text(text = text, style = MaterialTheme.typography.bodyLarge)
-                    }
+                    // 全文页同样支持点链接：普通链接在 AIM 内置浏览器打开
+                    AimLinkedText(
+                        text = text,
+                        style = MaterialTheme.typography.bodyLarge,
+                        onOpenUrl = { url -> LinkRouter.open(context, url) },
+                    )
                 }
             }
         }

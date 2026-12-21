@@ -6,6 +6,20 @@ plugins {
     id("com.google.dagger.hilt.android")
 }
 
+/**
+ * App 显示名称按构建环境区分，运维只需要改这两个 UTF-8 文本文件后重新构建：
+ * - 测试（debug）包：app/appname/test.txt  → 默认 AIM测试版
+ * - 生产（release）包：app/appname/prod.txt → 默认 AIM
+ * 名称会同时用于桌面图标名、登录页标题与 BuildConfig.AIM_APP_NAME。
+ */
+fun appNameOf(fileName: String, fallback: String): String {
+    val f = file("appname/$fileName")
+    return f.takeIf { it.isFile }?.readText(Charsets.UTF_8)?.trim().orEmpty().ifBlank { fallback }
+}
+
+val aimAppNameProd = appNameOf("prod.txt", "AIM")
+val aimAppNameTest = appNameOf("test.txt", "AIM测试版")
+
 android {
     namespace = "com.alsoapp.im"
     compileSdk = 36
@@ -23,6 +37,9 @@ android {
         // 生产包默认禁止用户在端内修改服务地址；仅调试（测试）包放开。
         buildConfigField("boolean", "AIM_ALLOW_ENDPOINT_EDIT", "false")
         buildConfigField("String", "AIM_ENV_LABEL", "\"正式环境\"")
+        buildConfigField("String", "AIM_APP_NAME", "\"$aimAppNameProd\"")
+        // 桌面图标名 / 登录页名称（生产环境）
+        resValue("string", "app_name", aimAppNameProd)
         ndk {
             // AIM AAR ships arm64-v8a / armeabi-v7a / x86_64 only; x86 WebRTC lib from LiveKit is unused.
             abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64")
@@ -38,6 +55,9 @@ android {
             // 测试包允许在端内切换服务地址，便于联调。
             buildConfigField("boolean", "AIM_ALLOW_ENDPOINT_EDIT", "true")
             buildConfigField("String", "AIM_ENV_LABEL", "\"测试环境\"")
+            buildConfigField("String", "AIM_APP_NAME", "\"$aimAppNameTest\"")
+            // 测试包名称：AIM测试版（与生产包区分，便于同事辨别）
+            resValue("string", "app_name", aimAppNameTest)
         }
         release {
             isMinifyEnabled = true
@@ -68,6 +88,8 @@ dependencies {
     implementation(project(":core:aim-sdk"))
     implementation(project(":core:rtc"))
     implementation(project(":core:notification"))
+    implementation(project(":core:navigation"))
+    implementation(project(":feature:browser"))
     implementation(project(":feature:auth"))
     implementation(project(":feature:conversations"))
     implementation(project(":feature:chat"))

@@ -14,16 +14,15 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Block
 import androidx.compose.material.icons.rounded.Call
 import androidx.compose.material.icons.rounded.ChatBubble
-import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.DeleteSweep
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.NotificationsOff
+import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.PersonAdd
 import androidx.compose.material.icons.rounded.PushPin
+import androidx.compose.material.icons.rounded.Sell
 import androidx.compose.material.icons.rounded.Videocam
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Icon
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -33,25 +32,34 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
-import com.aim.core.design.components.AimAvatar
 import com.aim.core.design.components.AimBannerTone
 import com.aim.core.design.components.AimConfirmDialog
 import com.aim.core.design.components.AimErrorState
 import com.aim.core.design.components.AimInfoBanner
 import com.aim.core.design.components.AimLoading
 import com.aim.core.design.components.AimPrimaryButton
+import com.aim.core.design.components.AimProfileDangerAction
+import com.aim.core.design.components.AimProfileHeaderCard
 import com.aim.core.design.components.AimSecondaryButton
-import com.aim.core.design.components.AimSectionCard
-import com.aim.core.design.components.AimSettingsRow
+import com.aim.core.design.components.AimSettingItem
+import com.aim.core.design.components.AimSettingsGroup
 import com.aim.core.design.components.AimTextField
 import com.aim.core.design.components.AimTopBar
+import com.aim.core.design.components.AimUserProfileAvatar
 import com.aim.core.design.theme.AimShapes
+import com.aim.core.navigation.LinkRouter
 
+/**
+ * 联系人资料页，参考微信资料页。
+ *
+ * 展示规则全部收敛在 [ContactProfile] 里：好友能看备注 / 标签 / 分组 / 聊天设置，
+ * 非好友只展示公开资料（头像 + 昵称），标题栏与正文都不出现 userID 等内部标识。
+ * 排版复用 [AimProfileHeaderCard] 等公共组件，与群资料页保持一致。
+ */
 @Composable
 fun ContactDetailScreen(
     onBack: () -> Unit,
@@ -61,6 +69,9 @@ fun ContactDetailScreen(
     viewModel: ContactDetailViewModel = hiltViewModel(),
 ) {
     val s by viewModel.state.collectAsState()
+    val profile = remember(s.friend, s.user) { ContactProfile.of(s.friend, s.user) }
+    val context = LocalContext.current
+
     var showRemark by remember { mutableStateOf(false) }
     var showTags by remember { mutableStateOf(false) }
     var showDeleteConfirm by remember { mutableStateOf(false) }
@@ -72,63 +83,69 @@ fun ContactDetailScreen(
     var addMsg by remember { mutableStateOf("你好，我想加你为好友") }
 
     Column(Modifier.fillMaxSize()) {
-        AimTopBar(title = s.friend?.displayName ?: s.user?.displayName ?: viewModel.userID(), onBack = onBack)
+        AimTopBar(title = "", onBack = onBack)
         if (s.loading) { AimLoading("正在加载资料…"); return@Column }
         if (s.error != null && s.user == null) { AimErrorState(s.error ?: "", onRetry = viewModel::refresh); return@Column }
-        Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+
+        Column(
+            Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 14.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
             if (s.notice != null) AimInfoBanner(s.notice ?: "", tone = AimBannerTone.SUCCESS, actionLabel = "关闭", onAction = viewModel::clearMessage)
             if (s.error != null) AimInfoBanner(s.error ?: "", tone = AimBannerTone.ERROR, actionLabel = "关闭", onAction = viewModel::clearMessage)
 
-            AimSectionCard {
-                Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
-                    AimAvatar(s.friend?.displayName ?: s.user?.displayName ?: viewModel.userID(), s.user?.faceURL ?: s.friend?.faceURL, size = 82.dp)
-                    Spacer(Modifier.height(10.dp))
-                    Text(s.friend?.displayName ?: s.user?.displayName ?: viewModel.userID(), style = MaterialTheme.typography.headlineSmall)
-                    Text("AIM ID：${viewModel.userID()}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    if (s.friend?.tags?.isNotEmpty() == true) {
-                        Spacer(Modifier.height(6.dp))
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            s.friend?.tags?.forEach { tag -> Text("#$tag", color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelMedium) }
-                        }
-                    }
-                    Spacer(Modifier.height(16.dp))
-                    if (s.friend != null) {
+            AimProfileHeaderCard(
+                title = profile.displayName,
+                avatar = { AimUserProfileAvatar(profile.avatarName, profile.avatarUrl) },
+                subtitles = profile.subtitles,
+                tags = profile.tagsForHeader,
+                // 签名/简介里的链接统一交给 LinkRouter（默认 AIM 内置浏览器）
+                onOpenUrl = { url -> LinkRouter.open(context, url) },
+                actions = {
+                    if (profile.isFriend) {
+                        AimPrimaryButton("发消息", { onOpenChat(viewModel.conversationID()) }, modifier = Modifier.fillMaxWidth(), icon = Icons.Rounded.ChatBubble)
+                        Spacer(Modifier.height(10.dp))
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            AimSecondaryButton("消息", { onOpenChat(viewModel.conversationID()) }, modifier = Modifier.weight(1f), icon = Icons.Rounded.ChatBubble)
-                            AimSecondaryButton("语音", { onStartVoiceCall(viewModel.userID()) }, modifier = Modifier.weight(1f), icon = Icons.Rounded.Call)
-                            AimSecondaryButton("视频", { onStartVideoCall(viewModel.userID()) }, modifier = Modifier.weight(1f), icon = Icons.Rounded.Videocam)
+                            AimSecondaryButton("语音通话", { onStartVoiceCall(viewModel.userID()) }, modifier = Modifier.weight(1f), icon = Icons.Rounded.Call)
+                            AimSecondaryButton("视频通话", { onStartVideoCall(viewModel.userID()) }, modifier = Modifier.weight(1f), icon = Icons.Rounded.Videocam)
                         }
                     } else {
-                        AimPrimaryButton("添加好友", { showAddFriend = true }, modifier = Modifier.fillMaxWidth(), icon = Icons.Rounded.PersonAdd)
+                        AimPrimaryButton("添加到通讯录", { showAddFriend = true }, modifier = Modifier.fillMaxWidth(), icon = Icons.Rounded.PersonAdd)
                     }
-                }
+                },
+            )
+
+            if (profile.showsPrivateInfo) {
+                FriendProfileSections(
+                    profile = profile,
+                    muted = s.muted,
+                    pinned = s.pinned,
+                    specialFollow = s.friend?.isPinned == true,
+                    isBlack = s.isBlack,
+                    onEditRemark = { remark = profile.remark; showRemark = true },
+                    onEditTags = {
+                        tagsText = profile.tagList.joinToString(",")
+                        groupName = profile.groupName
+                        showTags = true
+                    },
+                    onToggleMuted = viewModel::setMuted,
+                    onTogglePinned = viewModel::setPinned,
+                    onClearHistory = { showClearHistoryConfirm = true },
+                    onToggleSpecialFollow = viewModel::setSpecialFollow,
+                    onToggleBlacklist = { viewModel.toggleBlacklist(!s.isBlack) },
+                )
+                AimProfileDangerAction("删除好友", onClick = { showDeleteConfirm = true })
+            } else {
+                AimSettingsGroup(
+                    title = "公开资料",
+                    items = listOf(
+                        AimSettingItem(icon = Icons.Rounded.Person, title = "昵称", value = profile.displayName),
+                    ),
+                    footer = "对方还不是你的好友，只能查看头像与昵称。备注、标签、分组和聊天设置属于个人数据，添加为好友后才会出现。",
+                )
             }
 
-            if (s.friend != null) {
-                AimSectionCard(title = "聊天设置") {
-                    AimSettingsRow(Icons.Rounded.NotificationsOff, "消息免打扰", if (s.muted) "已开启：仍接收消息，不播放普通消息通知音" else "关闭普通消息通知音与提醒", trailing = {
-                        androidx.compose.material3.Switch(checked = s.muted, onCheckedChange = viewModel::setMuted)
-                    })
-                    AimSettingsRow(Icons.Rounded.PushPin, "会话置顶", if (s.pinned) "已置顶到会话列表顶部" else "置顶后显示在会话列表顶部", trailing = {
-                        androidx.compose.material3.Switch(checked = s.pinned, onCheckedChange = viewModel::setPinned)
-                    })
-                    AimSettingsRow(Icons.Rounded.DeleteSweep, "清空本机聊天记录", "仅清空本机记录，不删除服务端历史消息", onClick = { showClearHistoryConfirm = true })
-                }
-                AimSectionCard(title = "好友设置") {
-                    AimSettingsRow(Icons.Rounded.Edit, "好友备注", s.friend?.remark?.ifBlank { "未设置" } ?: "未设置", onClick = { remark = s.friend?.remark.orEmpty(); showRemark = true })
-                    AimSettingsRow(Icons.Rounded.PushPin, "特别关注", "开启后好友将在通讯录中优先展示", trailing = {
-                        Switch(checked = s.friend?.isPinned == true, onCheckedChange = viewModel::setSpecialFollow)
-                    })
-                    AimSettingsRow(Icons.Rounded.Edit, "好友分组与标签", "分组：${s.friend?.groupName?.ifBlank { "未分组" } ?: "未分组"} · 标签 ${s.friend?.tags?.size ?: 0} 个", onClick = {
-                        tagsText = s.friend?.tags?.joinToString(",").orEmpty()
-                        groupName = s.friend?.groupName.orEmpty()
-                        showTags = true
-                    })
-                    AimSettingsRow(Icons.Rounded.Block, if (s.isBlack) "移出黑名单" else "加入黑名单", if (s.isBlack) "移出后对方可以重新向你发送消息" else "加入后对方将无法向你发送消息", onClick = { viewModel.toggleBlacklist(!s.isBlack) })
-                    AimSettingsRow(Icons.Rounded.Delete, "删除好友", "删除后将从好友列表中移除", onClick = { showDeleteConfirm = true })
-                }
-            }
-            Spacer(Modifier.height(24.dp))
+            Spacer(Modifier.height(28.dp))
         }
     }
 
@@ -158,7 +175,7 @@ fun ContactDetailScreen(
         )
     }
     if (showDeleteConfirm) {
-        AimConfirmDialog("删除好友", "确定删除好友「${s.friend?.displayName ?: viewModel.userID()}」？", "删除", danger = true, onConfirm = { viewModel.deleteFriend(); showDeleteConfirm = false }, onDismiss = { showDeleteConfirm = false })
+        AimConfirmDialog("删除好友", "确定删除好友「${profile.displayName}」？", "删除", danger = true, onConfirm = { viewModel.deleteFriend(); showDeleteConfirm = false }, onDismiss = { showDeleteConfirm = false })
     }
     if (showClearHistoryConfirm) {
         AimConfirmDialog(
@@ -180,3 +197,43 @@ fun ContactDetailScreen(
     }
 }
 
+/** 好友专属的资料 / 聊天设置 / 好友管理三组卡片。 */
+@Composable
+private fun FriendProfileSections(
+    profile: ContactProfile,
+    muted: Boolean,
+    pinned: Boolean,
+    specialFollow: Boolean,
+    isBlack: Boolean,
+    onEditRemark: () -> Unit,
+    onEditTags: () -> Unit,
+    onToggleMuted: (Boolean) -> Unit,
+    onTogglePinned: (Boolean) -> Unit,
+    onClearHistory: () -> Unit,
+    onToggleSpecialFollow: (Boolean) -> Unit,
+    onToggleBlacklist: () -> Unit,
+) {
+    AimSettingsGroup(
+        title = "好友资料",
+        items = buildList {
+            add(AimSettingItem(Icons.Rounded.Edit, "备注名", profile.remarkLabel, onClick = onEditRemark))
+            if (profile.showsNicknameRow) add(AimSettingItem(Icons.Rounded.Person, "昵称", profile.nickname))
+            add(AimSettingItem(Icons.Rounded.Sell, "分组与标签", profile.groupAndTagsLabel, onClick = onEditTags))
+        },
+    )
+    AimSettingsGroup(
+        title = "聊天设置",
+        items = listOf(
+            AimSettingItem(Icons.Rounded.NotificationsOff, "消息免打扰", trailing = { Switch(checked = muted, onCheckedChange = onToggleMuted) }),
+            AimSettingItem(Icons.Rounded.PushPin, "会话置顶", trailing = { Switch(checked = pinned, onCheckedChange = onTogglePinned) }),
+            AimSettingItem(Icons.Rounded.DeleteSweep, "清空本机聊天记录", onClick = onClearHistory),
+        ),
+    )
+    AimSettingsGroup(
+        title = "好友管理",
+        items = listOf(
+            AimSettingItem(Icons.Rounded.PushPin, "特别关注", trailing = { Switch(checked = specialFollow, onCheckedChange = onToggleSpecialFollow) }),
+            AimSettingItem(Icons.Rounded.Block, if (isBlack) "移出黑名单" else "加入黑名单", onClick = onToggleBlacklist),
+        ),
+    )
+}

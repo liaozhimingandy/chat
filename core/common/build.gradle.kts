@@ -11,6 +11,9 @@ android {
         // 单条文本消息上限，编译期可配置：gradle.properties 的 aimMaxMessageChars 或 -PaimMaxMessageChars=xxx
         val maxChars = (findProperty("aimMaxMessageChars") as String?)?.toIntOrNull()?.coerceIn(32, 20_000) ?: 512
         buildConfigField("int", "MAX_MESSAGE_CHARS", maxChars.toString())
+        // 轻提示自动消失时间，编译期可配置：gradle.properties 的 aimHintDurationMs 或 -PaimHintDurationMs=2000
+        val hintMs = (findProperty("aimHintDurationMs") as String?)?.toIntOrNull()?.coerceIn(500, 10_000) ?: 2000
+        buildConfigField("int", "HINT_DURATION_MS", hintMs.toString())
     }
     buildFeatures { buildConfig = true }
     compileOptions {

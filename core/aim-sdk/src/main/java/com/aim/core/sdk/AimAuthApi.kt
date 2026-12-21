@@ -1,0 +1,172 @@
+package com.aim.core.sdk
+
+import android.content.Context
+import com.aim.core.common.AimError
+import com.aim.core.model.AimDevice
+import com.aim.core.model.AimTokens
+import com.aim.core.model.QrLoginTarget
+import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.Response
+import org.json.JSONObject
+import java.io.IOException
+import java.util.concurrent.TimeUnit
+import javax.inject.Inject
+import javax.inject.Singleton
+
+/**
+ * AIM 认证中心客户端（AIM Server 的 `/auth` 系列接口）。
+ *
+ * 这是「AIM Token 层」：Logto 只负责证明「这个人是谁」，把 Logto Access Token 交出去之后，
+ * 客户端只使用 AIM Server 自己签发的 Access / Refresh Token。SDK 不依赖 Logto。
+ */
+@Singleton
+class AimAuthApi @Inject constructor(
+    @ApplicationContext private val context: Context,
+) {
+    private val jsonType = "application/json; charset=utf-8".toMediaType()
+
+    private val plainClient = OkHttpClient.Builder()
+        .connectTimeout(15, TimeUnit.SECONDS)
+        .readTimeout(30, TimeUnit.SECONDS)
+        .writeTimeout(30, TimeUnit.SECONDS)
+        .build()
+
+    private val tlsClient: OkHttpClient by lazy {
+        val material = AimTls.material(context)
+        OkHttpClient.Builder()
+            .sslSocketFactory(material.socketFactory, material.trustManager)
+            .connectTimeout(15, TimeUnit.SECONDS)
+            .readTimeout(30, TimeUnit.SECONDS)
+            .writeTimeout(30, TimeUnit.SECONDS)
+            .build()
+    }
+
+    private fun clientFor(url: String): OkHttpClient =
+        if (url.startsWith("https://", ignoreCase = true)) tlsClient else plainClient
+
+    /** 用 Logto Access Token 换取 AIM Token（只有 android/ios 允许调用）。 */
+    suspend fun exchangeLogto(
+        apiUrl: String,
+        logtoAccessToken: String,
+        device: Map<String, String>,
+    ): AimTokens = withContext(Dispatchers.IO) {
+        val body = JSONObject().apply { device.forEach { (k, v) -> put(k, v) } }
+        val data = request(
+            url = endpoint(apiUrl, "/auth/logto/exchange"),
+            method = "POST",
+            body = body,
+            bearer = logtoAccessToken,
+        )
+        data.toTokens()
+    }
+
+    /** 刷新 AIM Token。每次刷新服务端都会轮换 Refresh Token。 */
+    suspend fun refresh(apiUrl: String, refreshToken: String, deviceId: String): AimTokens = withContext(Dispatchers.IO) {
+        val body = JSONObject().put("refresh_token", refreshToken).put("device_id", deviceId)
+        val data = request(endpoint(apiUrl, "/auth/token/refresh"), "POST", body, bearer = null)
+        data.toTokens()
+    }
+
+    suspend fun listDevices(apiUrl: String, accessToken: String): List<AimDevice> = withContext(Dispatchers.IO) {
+        val data = request(endpoint(apiUrl, "/auth/devices"), "GET", null, bearer = accessToken)
+        val arr = data.optJSONArray("devices") ?: return@withContext emptyList()
+        (0 until arr.length()).mapNotNull { i ->
+            val o = arr.optJSONObject(i) ?: return@mapNotNull null
+            AimDevice(
+                deviceID = o.optString("device_id"),
+                deviceType = o.optString("device_type"),
+                deviceName = o.optString("device_name"),
+                platform = o.optString("platform"),
+                lastActiveAt = o.optString("last_active_at"),
+                status = o.optString("status"),
+                isCurrent = o.optBoolean("is_current"),
+            )
+        }
+    }
+
+    suspend fun revokeDevice(apiUrl: String, accessToken: String, deviceId: String) = withContext(Dispatchers.IO) {
+        request(endpoint(apiUrl, "/auth/devices/$deviceId/revoke"), "POST", JSONObject(), bearer = accessToken)
+        Unit
+    }
+
+    /** 扫码：把二维码内容交给服务端校验，返回目标设备信息（不自动登录）。 */
+    suspend fun scanQr(apiUrl: String, accessToken: String, qrContent: String): QrLoginTarget = withContext(Dispatchers.IO) {
+        val body = JSONObject().apply {
+            put("qr_code", qrContent)
+            put("ticket", qrContent)
+        }
+        val data = request(endpoint(apiUrl, "/auth/qr/scan"), "POST", body, bearer = accessToken)
+        QrLoginTarget(
+            qrLoginID = data.optString("qr_login_id"),
+            status = data.optString("status"),
+            deviceType = data.optString("device_type"),
+            deviceName = data.optString("device_name"),
+            platform = data.optString("platform"),
+            osVersion = data.optString("os_version"),
+            appVersion = data.optString("app_version"),
+            requestedAt = data.optString("created_at"),
+            expiresIn = data.optLong("expires_in", 0),
+        )
+    }
+
+    /** 确认授权：approve / reject。授权成功后 Token 由目标设备自行轮询领取，不经过移动端。 */
+    suspend fun confirmQr(apiUrl: String, accessToken: String, qrLoginID: String, approve: Boolean): String =
+        withContext(Dispatchers.IO) {
+            val body = JSONObject()
+                .put("qr_login_id", qrLoginID)
+                .put("action", if (approve) "approve" else "reject")
+            val data = request(endpoint(apiUrl, "/auth/qr/confirm"), "POST", body, bearer = accessToken)
+            data.optString("status")
+        }
+
+    /** 撤销当前用户全部设备的会话；返回被撤销的会话数。 */
+    suspend fun logoutAll(apiUrl: String, accessToken: String): Int = withContext(Dispatchers.IO) {
+        val data = request(endpoint(apiUrl, "/auth/logout-all"), "POST", JSONObject(), bearer = accessToken)
+        data.optInt("revoked_sessions", 0)
+    }
+
+    private fun endpoint(apiUrl: String, path: String): String = apiUrl.trimEnd('/') + path
+
+    private fun request(url: String, method: String, body: JSONObject?, bearer: String?): JSONObject {
+        val builder = Request.Builder().url(url)
+        if (bearer != null) builder.header("Authorization", "Bearer $bearer")
+        if (method == "GET") {
+            builder.get()
+        } else {
+            builder.post((body ?: JSONObject()).toString().toRequestBody(jsonType))
+        }
+        try {
+            clientFor(url).newCall(builder.build()).execute().use { resp ->
+                val text = resp.body?.string().orEmpty()
+                if (!resp.isSuccessful) {
+                    throw AimError(AimError.NETWORK, "认证服务返回 HTTP ${resp.code}：${text.take(120)}", "auth", resp.code >= 500)
+                }
+                val env = runCatching { JSONObject(text) }.getOrElse { throw AimError(0, "认证服务返回非 JSON", "decode") }
+                val code = env.optInt("errCode", 0)
+                if (code != 0) {
+                    throw AimError(code, env.optString("errMsg").ifBlank { "认证失败 ($code)" })
+                }
+                return env.optJSONObject("data") ?: JSONObject()
+            }
+        } catch (e: AimError) {
+            throw e
+        } catch (e: IOException) {
+            throw AimError(AimError.NETWORK, "无法连接认证服务：${e.message ?: url}", "network", true)
+        }
+    }
+
+    private fun JSONObject.toTokens(): AimTokens = AimTokens(
+        userID = optString("user_id"),
+        deviceID = optString("device_id"),
+        accessToken = optString("access_token"),
+        refreshToken = optString("refresh_token"),
+        expiresIn = optLong("expires_in", 0),
+        refreshExpiresIn = optLong("refresh_expires_in", 0),
+    )
+}

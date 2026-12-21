@@ -3,6 +3,8 @@ package com.aim.feature.contacts
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -49,10 +51,13 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -102,18 +107,17 @@ fun ContactsScreen(
     onOpenContact: (String) -> Unit,
     onOpenGroup: (String) -> Unit,
     onOpenScan: () -> Unit = {},
-    /** Set true from the 消息 page "+" menu so the 添加好友 dialog opens right after switching tabs. */
+    /** 打开「添加朋友」独立页面（微信：点加号 → 添加朋友 → 输入 ID → 用户资料页） */
+    onOpenAddFriend: () -> Unit = {},
+    /** Set true from the 消息 page "+" menu so the add-friend page opens right after switching tabs. */
     addFriendRequest: Boolean = false,
     onAddFriendRequestConsumed: () -> Unit = {},
     viewModel: ContactsViewModel = hiltViewModel(),
 ) {
     val s by viewModel.state.collectAsState()
     var subPage by rememberSaveable { mutableStateOf(ContactsSubPage.MAIN) }
-    var showAddFriend by remember { mutableStateOf(false) }
     var showCreateGroup by remember { mutableStateOf(false) }
     var showPlusMenu by remember { mutableStateOf(false) }
-    var addFriendID by remember { mutableStateOf("") }
-    var addFriendMsg by remember { mutableStateOf("你好，我想加你为好友") }
     var selectedGroupMembers by remember { mutableStateOf(setOf<String>()) }
     var groupFilter by remember { mutableStateOf("") }
     val listState = rememberLazyListState()
@@ -122,10 +126,8 @@ fun ContactsScreen(
     LaunchedEffect(addFriendRequest) {
         if (addFriendRequest) {
             subPage = ContactsSubPage.MAIN
-            addFriendID = ""
-            addFriendMsg = "你好，我想加你为好友"
-            showAddFriend = true
             onAddFriendRequestConsumed()
+            onOpenAddFriend()
         }
     }
 
@@ -162,8 +164,8 @@ fun ContactsScreen(
 
     Column(Modifier.fillMaxSize().statusBarsPadding()) {
         AimCenteredTopBar(
-            // 主页面标题带上实际通讯录人数，例如「通讯录(12)」
-            title = if (subPage == ContactsSubPage.MAIN) "通讯录(${s.contacts.friends.size})" else subPage.title,
+            // 微信通讯录标题不带人数，人数只在群聊等会话标题里体现
+            title = if (subPage == ContactsSubPage.MAIN) "通讯录" else subPage.title,
             onBack = if (subPage != ContactsSubPage.MAIN) ({ subPage = ContactsSubPage.MAIN }) else null,
             actions = {
                 if (subPage == ContactsSubPage.MAIN) {
@@ -173,7 +175,7 @@ fun ContactsScreen(
                             DropdownMenuItem(
                                 text = { Text("添加朋友") },
                                 leadingIcon = { Icon(Icons.Rounded.PersonAdd, null) },
-                                onClick = { showPlusMenu = false; showAddFriend = true },
+                                onClick = { showPlusMenu = false; onOpenAddFriend() },
                             )
                             DropdownMenuItem(
                                 text = { Text("发起群聊") },
@@ -239,6 +241,7 @@ fun ContactsScreen(
                                 title = "群聊",
                                 trailing = s.groups.groups.isNotEmpty(),
                                 trailingText = if (s.groups.groups.isNotEmpty()) "${s.groups.groups.size}" else "",
+                                trailingBadge = false,
                                 onClick = { subPage = ContactsSubPage.GROUPS },
                             )
                         }
@@ -280,10 +283,40 @@ fun ContactsScreen(
                         }
                     }
                     if (headerIndex.size > 1) {
+                        val letters = remember(headerIndex) { headerIndex.keys.toList() }
+                        var activeLetter by remember { mutableStateOf<String?>(null) }
+                        var indexBarHeight by remember { mutableIntStateOf(0) }
                         Column(
                             modifier = Modifier.align(Alignment.CenterEnd).padding(end = 3.dp)
                                 .clip(AimShapes.xl)
                                 .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.9f))
+                                .onSizeChanged { indexBarHeight = it.height }
+                                .pointerInput(letters, indexBarHeight) {
+                                    if (letters.isEmpty() || indexBarHeight <= 0) return@pointerInput
+                                    awaitEachGesture {
+                                        val down = awaitFirstDown(requireUnconsumed = false)
+                                        // 按触点纵向位置映射到字母，并滚动到对应分组（微信式拖动索引）
+                                        fun applyLetter(y: Float) {
+                                            val idx = ((y / indexBarHeight) * letters.size).toInt()
+                                                .coerceIn(0, letters.lastIndex)
+                                            val letter = letters[idx]
+                                            activeLetter = letter
+                                            headerIndex[letter]?.let { target ->
+                                                scope.launch { runCatching { listState.scrollToItem(target) } }
+                                            }
+                                        }
+                                        applyLetter(down.position.y)
+                                        var change = down
+                                        while (change.pressed) {
+                                            val event = awaitPointerEvent()
+                                            val next = event.changes.firstOrNull { it.id == down.id } ?: break
+                                            change = next
+                                            if (next.pressed) applyLetter(next.position.y)
+                                            next.consume()
+                                        }
+                                        activeLetter = null
+                                    }
+                                }
                                 .padding(vertical = 6.dp, horizontal = 3.dp),
                             horizontalAlignment = Alignment.CenterHorizontally,
                         ) {
@@ -294,6 +327,22 @@ fun ContactsScreen(
                                     color = MaterialTheme.colorScheme.primary,
                                     fontWeight = FontWeight.SemiBold,
                                     modifier = Modifier.clickable { scope.launch { listState.scrollToItem(index) } }.padding(horizontal = 4.dp, vertical = 2.dp),
+                                )
+                            }
+                        }
+                        // 拖动时中间显示大字母气泡
+                        activeLetter?.let { letter ->
+                            Box(
+                                modifier = Modifier.align(Alignment.Center).size(66.dp)
+                                    .clip(AimShapes.lg)
+                                    .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.95f)),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    letter,
+                                    style = MaterialTheme.typography.headlineMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.primary,
                                 )
                             }
                         }
@@ -351,22 +400,6 @@ fun ContactsScreen(
         }
     }
 
-    if (showAddFriend) {
-        AlertDialog(
-            onDismissRequest = { showAddFriend = false },
-            title = { Text("添加朋友") },
-            text = {
-                Column {
-                    AimTextField(addFriendID, { addFriendID = it }, label = "对方 AIM ID")
-                    Spacer(Modifier.height(8.dp))
-                    AimTextField(addFriendMsg, { addFriendMsg = it }, label = "验证消息", singleLine = false)
-                }
-            },
-            confirmButton = { TextButton(enabled = addFriendID.isNotBlank() && !s.busy, onClick = { viewModel.addFriend(addFriendID, addFriendMsg); showAddFriend = false }) { Text("发送申请") } },
-            dismissButton = { TextButton(onClick = { showAddFriend = false }) { Text("取消") } },
-            shape = AimShapes.lg,
-        )
-    }
     if (showCreateGroup) {
         val filteredFriends = remember(s.contacts.friends, groupFilter) {
             if (groupFilter.isBlank()) s.contacts.friends else s.contacts.friends.filter {
@@ -443,6 +476,8 @@ private fun ContactEntryRow(
     title: String,
     trailing: Boolean = false,
     trailingText: String = "",
+    /** true：红色圆形角标（新的朋友这类未处理数量）；false：普通灰色数字（群聊数量这类纯统计） */
+    trailingBadge: Boolean = true,
     onClick: () -> Unit,
 ) {
     Row(
@@ -455,12 +490,20 @@ private fun ContactEntryRow(
         Spacer(Modifier.width(12.dp))
         Text(title, style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
         if (trailing && trailingText.isNotBlank()) {
-            Surface(shape = CircleShape, color = MaterialTheme.colorScheme.error) {
+            if (trailingBadge) {
+                Surface(shape = CircleShape, color = MaterialTheme.colorScheme.error) {
+                    Text(
+                        trailingText,
+                        color = MaterialTheme.colorScheme.onError,
+                        style = MaterialTheme.typography.labelSmall,
+                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                    )
+                }
+            } else {
                 Text(
                     trailingText,
-                    color = MaterialTheme.colorScheme.onError,
-                    style = MaterialTheme.typography.labelSmall,
-                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
             Spacer(Modifier.width(4.dp))
@@ -485,7 +528,6 @@ private fun SelfContactRow(user: AimUser, onClick: () -> Unit) {
                     Text("自己", color = MaterialTheme.colorScheme.onPrimaryContainer, style = MaterialTheme.typography.labelSmall, modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp))
                 }
             }
-            Text("AIM ID：${user.userID}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
         Icon(Icons.Rounded.ChevronRight, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
     }

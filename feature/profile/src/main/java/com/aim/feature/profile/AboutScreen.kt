@@ -12,7 +12,9 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.Info
+import androidx.compose.material.icons.rounded.PrivacyTip
 import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -36,6 +38,8 @@ fun AboutScreen(
     appBuild: String,
     envLabel: String,
     onBack: () -> Unit,
+    onOpenTerms: () -> Unit = {},
+    onOpenPrivacyPolicy: () -> Unit = {},
 ) {
     Column(Modifier.fillMaxSize()) {
         AimTopBar(title = "关于 AIM", onBack = onBack)
@@ -67,6 +71,13 @@ fun AboutScreen(
                         value = if (appBuild.isBlank()) appVersion.ifBlank { "-" } else "${appVersion.ifBlank { "-" }} (${appBuild})",
                     ),
                     AimSettingItem(Icons.Rounded.Language, "运行环境", envLabel.ifBlank { "正式环境" }),
+                ),
+                modifier = Modifier.padding(bottom = 18.dp),
+            )
+            AimSettingsGroup(
+                items = listOf(
+                    AimSettingItem(Icons.Rounded.Description, "用户协议", onClick = onOpenTerms),
+                    AimSettingItem(Icons.Rounded.PrivacyTip, "隐私政策", onClick = onOpenPrivacyPolicy),
                 ),
                 modifier = Modifier.padding(bottom = 18.dp),
             )

@@ -74,6 +74,8 @@ class SessionVault @Inject constructor(
                     nickname = o.optString("nickname"),
                     faceURL = o.optString("faceURL"),
                     expiresAt = o.optLong("expiresAt"),
+                    refreshToken = o.optString("refreshToken"),
+                    deviceId = o.optString("deviceId"),
                 )
             }
         }.getOrDefault(emptyList())
@@ -138,6 +140,16 @@ class SessionVault @Inject constructor(
         upsert(old.copy(token = token, expiresAt = JwtUtils.expiresAt(token)), makeActive = activeUserID() == userID)
     }
 
+    /** 刷新成功后同时更新 Access Token 与新的 Refresh Token（Refresh Token 每次轮换）。 */
+    @Synchronized
+    fun updateTokens(userID: String, token: String, refreshToken: String) {
+        val old = sessions().firstOrNull { it.userID == userID } ?: return
+        upsert(
+            old.copy(token = token, refreshToken = refreshToken.ifBlank { old.refreshToken }, expiresAt = JwtUtils.expiresAt(token)),
+            makeActive = activeUserID() == userID,
+        )
+    }
+
     @Synchronized
     fun remove(userID: String) {
         val next = sessions().filterNot { it.userID == userID }
@@ -161,7 +173,9 @@ class SessionVault @Inject constructor(
                     .put("token", s.token)
                     .put("nickname", s.nickname)
                     .put("faceURL", s.faceURL)
-                    .put("expiresAt", s.expiresAt),
+                    .put("expiresAt", s.expiresAt)
+                    .put("refreshToken", s.refreshToken)
+                    .put("deviceId", s.deviceId),
             )
         }
         prefs.edit().putString("sessions", arr.toString()).apply()

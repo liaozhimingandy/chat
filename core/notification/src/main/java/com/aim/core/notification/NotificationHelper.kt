@@ -54,6 +54,23 @@ class NotificationHelper @Inject constructor(
             }
             manager.createNotificationChannel(builder)
         }
+        if (manager.getNotificationChannel(CHANNEL_MESSAGES_NO_VIBRATE) == null) {
+            val builder = NotificationChannel(CHANNEL_MESSAGES_NO_VIBRATE, "消息通知（不振动）", NotificationManager.IMPORTANCE_HIGH).apply {
+                description = "关闭「振动」后的 AIM 新消息通知（保留提示音）"
+                enableVibration(false)
+                setShowBadge(true)
+            }
+            val messageRes = appContext.resources.getIdentifier("message", "raw", appContext.packageName)
+            if (messageRes != 0) {
+                val uri = Uri.parse("android.resource://${appContext.packageName}/$messageRes")
+                val attrs = AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_NOTIFICATION)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                    .build()
+                runCatching { builder.setSound(uri, attrs) }
+            }
+            manager.createNotificationChannel(builder)
+        }
         if (manager.getNotificationChannel(CHANNEL_MESSAGES_SILENT) == null) {
             val channel = NotificationChannel(CHANNEL_MESSAGES_SILENT, "消息通知（静音）", NotificationManager.IMPORTANCE_HIGH).apply {
                 description = "应用前台或关闭提示音时的 AIM 新消息通知"
@@ -118,6 +135,7 @@ class NotificationHelper @Inject constructor(
         unreadCount: Int,
         previewVisible: Boolean,
         soundViaChannel: Boolean,
+        vibrate: Boolean = true,
     ): Boolean {
         if (!canPost() || accountID.isBlank() || conversationID.isBlank()) return false
         val key = "$accountID|$conversationID"
@@ -147,7 +165,11 @@ class NotificationHelper @Inject constructor(
         lines.forEach { line ->
             inbox.addLine(if (previewVisible) "${line.sender}：${line.body}" else "你收到一条新消息")
         }
-        val channel = if (soundViaChannel) CHANNEL_MESSAGES else CHANNEL_MESSAGES_SILENT
+        val channel = when {
+            !soundViaChannel -> CHANNEL_MESSAGES_SILENT
+            vibrate -> CHANNEL_MESSAGES
+            else -> CHANNEL_MESSAGES_NO_VIBRATE
+        }
         val builder = NotificationCompat.Builder(context, channel)
             .setSmallIcon(smallIcon())
             .setContentTitle(title)
@@ -268,6 +290,7 @@ class NotificationHelper @Inject constructor(
 
     companion object {
         const val CHANNEL_MESSAGES = "aim_messages_sound"
+        const val CHANNEL_MESSAGES_NO_VIBRATE = "aim_messages_sound_novibrate"
         const val CHANNEL_MESSAGES_SILENT = "aim_messages_silent"
         const val CHANNEL_CALLS = "aim_calls"
         const val CHANNEL_ACTIVE_CALL = "aim_active_call"

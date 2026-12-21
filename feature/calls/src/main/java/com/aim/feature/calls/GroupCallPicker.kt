@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -30,6 +31,7 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -98,7 +100,9 @@ class GroupCallPickerViewModel @Inject constructor(
                 val client = sdk.ensureClient()
                 val me = sdk.currentUserID()
                 val info = runCatching { client.im.groupsInfo(listOf(groupID)).firstOrNull() }.getOrNull()
-                val rawMembers = client.im.groupMembers(groupID, 0, 200, 0)
+                // 注意 SDK 参数顺序是 (groupID, filter, offset, count)，早期误写成 (0,200,0) 会被当成
+                // offset=200 触发 "offset exceeds the length of the UID list"，这里只用命名参数避免错位
+                val rawMembers = client.im.groupMembers(groupID, count = 200)
                 val members = rawMembers.map { m ->
                     GroupCallMemberUi(
                         userID = m.userID,
@@ -182,8 +186,15 @@ fun GroupCallPickerSheet(
 ) {
     val s by viewModel.state.collectAsState()
     LaunchedEffect(groupID) { viewModel.load(groupID, titleHint) }
-    ModalBottomSheet(onDismissRequest = onDismiss, containerColor = MaterialTheme.colorScheme.surface) {
-        Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
+    // skipPartiallyExpanded：群成员多时不进入「半屏」状态，避免底部「发起通话」按钮被裁掉
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = MaterialTheme.colorScheme.surface,
+    ) {
+        // 底部要避开系统导航栏，否则「发起语音/视频通话」按钮会被手势条压住、点不到
+        Column(Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 16.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 AimAvatar(s.groupName.ifBlank { "群" }, s.groupFaceURL, size = 40.dp)
                 Spacer(Modifier.width(10.dp))

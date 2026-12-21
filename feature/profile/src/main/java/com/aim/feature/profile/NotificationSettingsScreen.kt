@@ -13,6 +13,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.DoNotDisturb
 import androidx.compose.material.icons.automirrored.rounded.Message
 import androidx.compose.material.icons.rounded.Notifications
+import androidx.compose.material.icons.rounded.Vibration
 import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.Switch
 import androidx.compose.runtime.Composable
@@ -104,6 +105,13 @@ fun NotificationSettingsScreen(
                                 enabled = s.notificationsEnabled && !s.dndEnabled,
                                 onCheckedChange = viewModel::setMessageSound,
                             )
+                        },
+                    ),
+                    AimSettingItem(
+                        icon = Icons.Rounded.Vibration,
+                        title = "振动",
+                        trailing = {
+                            Switch(checked = s.vibrationEnabled, enabled = s.notificationsEnabled && !s.dndEnabled, onCheckedChange = { viewModel.setVibration(it) })
                         },
                     ),
                     AimSettingItem(

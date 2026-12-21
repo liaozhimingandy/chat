@@ -1,4 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">AIM</string>
+    <!-- app_name 由 app/build.gradle.kts 按构建环境生成（gradle.properties 的 aimAppNameProd / aimAppNameTest），
+         不要在这里再写一份，否则会和构建生成的值冲突。 -->
 </resources>

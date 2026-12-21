@@ -1,7 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
 <network-security-config>
-    <!-- Release/production: platform trust anchors only, cleartext forbidden everywhere. -->
-    <base-config cleartextTrafficPermitted="false">
+    <!-- Release/production: platform trust anchors only.
+         cleartextTrafficPermitted 打开到 true，是因为内置浏览器需要按用户选择加载明文 http 网页；
+         真正的开关在应用层：「设置 → 通用 → 允许打开明文网页」默认关闭，
+         且每次打开 http 页面都会先弹风险提示（见 feature:browser 的明文闸门）。
+         AIM 自身的服务地址仍是 https / wss，不依赖这里放开。 -->
+    <base-config cleartextTrafficPermitted="true">
         <trust-anchors>
             <certificates src="system" />
         </trust-anchors>

@@ -7,6 +7,7 @@ import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -32,7 +33,10 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
@@ -44,8 +48,11 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ForwardToInbox
 import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Call
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.ContactPage
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.EmojiEmotions
 import androidx.compose.material.icons.rounded.ErrorOutline
@@ -62,6 +69,10 @@ import androidx.compose.material.icons.rounded.Movie
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.FormatQuote
+import androidx.compose.material.icons.rounded.Forward
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Wallpaper
 import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.PhotoCamera
 import androidx.compose.material.icons.rounded.Videocam
@@ -85,6 +96,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -102,11 +114,25 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntRect
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.Popup
+import androidx.compose.ui.window.PopupPositionProvider
+import androidx.compose.ui.window.PopupProperties
 import androidx.hilt.navigation.compose.hiltViewModel
+import androidx.core.content.FileProvider
 import com.aim.core.common.AimFormat
+import com.aim.core.common.MediaUrl
+import com.aim.core.design.components.AimAvatar
 import com.aim.core.design.components.AimBannerTone
+import com.aim.core.design.components.AimChatBackgroundDialog
+import com.aim.core.design.components.aimChatBackgroundColor
 import com.aim.core.design.components.AimEmptyState
 import com.aim.core.design.components.AimInfoBanner
 import com.aim.core.design.components.AimLoading
@@ -119,7 +145,9 @@ import com.aim.core.model.MessageContent
 import com.aim.core.model.MessageRevokePolicy
 import com.aim.core.model.MessageStatus
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
+import java.io.File
 
 private sealed interface ChatRow {
     val key: String
@@ -147,12 +175,23 @@ fun ChatScreen(
 
     var actionMessage by remember { mutableStateOf<ChatMessage?>(null) }
     var detailMessage by remember { mutableStateOf<ChatMessage?>(null) }
-    var previewImage by remember { mutableStateOf<MessageBody.Image?>(null) }
+    var previewImage by remember { mutableStateOf<Pair<ChatMessage, MessageBody.Image>?>(null) }
+    // 会话内「N 条新消息」计数（不在底部时收到对方新消息才累加）
+    var newMessageCount by remember { mutableIntStateOf(0) }
+    var showBgPicker by remember { mutableStateOf(false) }
+    var showForwardPicker by remember { mutableStateOf(false) }
+    /** 图片预览点「转发」时暂存待转发图片 */
+    var forwardImage by remember { mutableStateOf<MessageBody.Image?>(null) }
+    /** 长按菜单点「转发」时暂存待转发的单条消息 */
+    var forwardSingle by remember { mutableStateOf<ChatMessage?>(null) }
+    val scope = rememberCoroutineScope()
     // 长文本“全文”页：(发送者, 内容)
     var fullText by remember { mutableStateOf<Pair<String, String>?>(null) }
     var showInfoMenu by remember { mutableStateOf(false) }
     var showClearConfirm by remember { mutableStateOf(false) }
     var showLocationDialog by remember { mutableStateOf(false) }
+    var showCardPicker by remember { mutableStateOf(false) }
+    var cardFilter by remember { mutableStateOf("") }
     var locationDesc by remember { mutableStateOf("我的位置") }
     var locationLat by remember { mutableStateOf("") }
     var locationLng by remember { mutableStateOf("") }
@@ -188,6 +227,27 @@ fun ChatScreen(
     val filePicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
         viewModel.onMediaPicked(uri, uri?.lastPathSegment?.substringAfterLast('/') ?: "文件", "file")
     }
+    var cameraUri by remember { mutableStateOf<Uri?>(null) }
+    val cameraLauncher = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { ok ->
+        val uri = cameraUri
+        cameraUri = null
+        if (ok && uri != null) {
+            viewModel.onMediaPicked(uri, "照片_${System.currentTimeMillis()}.jpg", "image")
+        }
+    }
+    val launchCamera: () -> Unit = {
+        val dir = File(context.cacheDir, "camera").apply { mkdirs() }
+        val target = File(dir, "cam_${System.currentTimeMillis()}.jpg")
+        val uri = runCatching {
+            FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", target)
+        }.getOrNull()
+        if (uri == null) {
+            viewModel.showNotice("无法创建照片文件，请检查应用存储权限")
+        } else {
+            cameraUri = uri
+            cameraLauncher.launch(uri)
+        }
+    }
 
     val rows = remember(s.messages, s.unreadDividerIndex) {
         buildList<ChatRow> {
@@ -215,10 +275,22 @@ fun ChatScreen(
             val nearBottom = runCatching { listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0 }.getOrDefault(0) >= (rows.lastIndex - 4)
             if (last != null && (nearBottom || last.sendID == resolvedMe)) {
                 listState.animateScrollToItem(rows.lastIndex)
+                newMessageCount = 0
+            } else if (last != null && last.sendID != resolvedMe) {
+                newMessageCount += (s.messages.size - lastMsgCount)
             }
         }
         lastMsgCount = s.messages.size
     }
+    // 已经回到底部时清零「N 条新消息」
+    val atBottom by remember {
+        derivedStateOf {
+            val info = listState.layoutInfo
+            val lastVisible = info.visibleItemsInfo.lastOrNull()?.index ?: 0
+            rows.isEmpty() || lastVisible >= info.totalItemsCount - 2
+        }
+    }
+    LaunchedEffect(atBottom) { if (atBottom) newMessageCount = 0 }
     val nearTop by remember { derivedStateOf { listState.firstVisibleItemIndex <= 2 } }
     LaunchedEffect(nearTop, s.isEnd, s.loading) {
         if (nearTop && !s.loading && !s.isEnd && !s.loadingMore) {
@@ -239,7 +311,8 @@ fun ChatScreen(
         }
     }
 
-    Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
+    val chatBgColor = aimChatBackgroundColor(s.chatBackground)
+    Box(Modifier.fillMaxSize().background(chatBgColor)) {
     Column(Modifier.fillMaxSize()) {
         Box(Modifier.statusBarsPadding()) {
             if (s.selectionMode) {
@@ -254,15 +327,27 @@ fun ChatScreen(
                                 viewModel.showNotice("已复制选中文本")
                             } else viewModel.showNotice("选中消息没有可复制文本")
                         }) { Icon(Icons.Rounded.ContentCopy, contentDescription = "复制选中文本") }
+                        IconButton(onClick = {
+                            viewModel.loadForwardTargets()
+                            showForwardPicker = true
+                        }) { Icon(Icons.Rounded.Forward, contentDescription = "逐条转发") }
                     }
                 }
             } else {
                 AimTopBar(
-                    title = s.title.ifBlank { if (s.isGroup) "群聊" else "聊天" },
+                    title = s.title.ifBlank { if (s.isGroup) "群聊" else "聊天" }.let { t ->
+                        // 群人数尾巴单独排版：群名过长被截断时，「(N)」仍完整显示（对齐微信）
+                        if (s.isGroup && s.memberCount > 0) t.removeSuffix("(${s.memberCount})").removeSuffix("（${s.memberCount}）") else t
+                    },
+                    titleSuffix = if (s.isGroup && s.memberCount > 0) {
+                        if (s.title.contains("（${s.memberCount}）")) "（${s.memberCount}）" else "(${s.memberCount})"
+                    } else null,
                     subtitle = buildString {
                         // 人数已经写进标题「群名（N）」，副标题只补充状态，避免重复
                         if (s.isGroup) {
-                            if (s.muted) append("已免打扰")
+                            if (s.groupKicked) append("你已被移出群聊")
+                            else if (s.groupDissolved) append("群聊已解散")
+                            else if (s.muted) append("已免打扰")
                         } else if (s.muted) {
                             append("已免打扰")
                         }
@@ -270,8 +355,11 @@ fun ChatScreen(
                     onBack = onBack,
                     actions = {
                         if (s.isGroup) {
-                            IconButton(onClick = { onStartGroupCall(s.peerID, false) }) { Icon(Icons.Rounded.Call, contentDescription = "群语音通话") }
-                            IconButton(onClick = { onStartGroupCall(s.peerID, true) }) { Icon(Icons.Rounded.Videocam, contentDescription = "群视频通话") }
+                            // 群解散后不能再发起群通话，入口直接不出现（与微信一致）
+                            if (!s.groupDissolved) {
+                                IconButton(onClick = { onStartGroupCall(s.peerID, false) }) { Icon(Icons.Rounded.Call, contentDescription = "群语音通话") }
+                                IconButton(onClick = { onStartGroupCall(s.peerID, true) }) { Icon(Icons.Rounded.Videocam, contentDescription = "群视频通话") }
+                            }
                         } else {
                             IconButton(onClick = { onStartVoiceCall(s.peerID) }) { Icon(Icons.Rounded.Call, contentDescription = "语音通话") }
                             IconButton(onClick = { onStartVideoCall(s.peerID) }) { Icon(Icons.Rounded.Videocam, contentDescription = "视频通话") }
@@ -293,6 +381,22 @@ fun ChatScreen(
                                     onClick = {
                                         showInfoMenu = false
                                         viewModel.togglePinned()
+                                    },
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("查找聊天记录") },
+                                    leadingIcon = { Icon(Icons.Rounded.Search, null) },
+                                    onClick = {
+                                        showInfoMenu = false
+                                        viewModel.openSearch()
+                                    },
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("设置聊天背景") },
+                                    leadingIcon = { Icon(Icons.Rounded.Wallpaper, null) },
+                                    onClick = {
+                                        showInfoMenu = false
+                                        showBgPicker = true
                                     },
                                 )
                                 DropdownMenuItem(
@@ -326,6 +430,7 @@ fun ChatScreen(
             Modifier
                 .weight(1f)
                 .fillMaxWidth()
+                .background(chatBgColor)
                 .pointerInput(Unit) {
                     // 点击消息列表空白处收起键盘与底部面板（与微信一致）
                     detectTapGestures {
@@ -384,7 +489,8 @@ fun ChatScreen(
                                                     onRetry = if (msg.clientMsgID in s.retryableIDs) ({ viewModel.retrySend(msg.clientMsgID) }) else null,
                                                     onLongClick = { viewModel.toggleSelection(msg) },
                                                     onDownloadFile = viewModel::downloadFile,
-                                                    onImageClick = { previewImage = it },
+                                                    onImageClick = { previewImage = msg to it },
+                                                    peerName = s.title,
                                                 )
                                             }
                                         }
@@ -399,9 +505,39 @@ fun ChatScreen(
                                             onRetry = if (msg.clientMsgID in s.retryableIDs) ({ viewModel.retrySend(msg.clientMsgID) }) else null,
                                             onLongClick = { actionMessage = msg },
                                             onDownloadFile = viewModel::downloadFile,
-                                            onImageClick = { previewImage = it },
-                                            onAvatarClick = { uid -> if (uid != resolvedMe) onOpenUser(uid) },
+                                            onImageClick = { previewImage = msg to it },
+                                            // 微信行为：点谁的头像就进谁的资料页，自己则是「我的资料」
+                                            onAvatarClick = { uid -> if (uid.isNotBlank()) onOpenUser(uid) },
                                             onExpandText = { sender, text -> fullText = sender to text },
+                                            peerName = s.title,
+                                        )
+                                    }
+                                    // 微信式悬浮操作菜单：长按气泡后在消息附近弹出
+                                    val actionKey = actionMessage?.let { it.clientMsgID.ifBlank { it.serverMsgID } }
+                                    if (!s.selectionMode && actionKey != null && actionKey == msg.clientMsgID.ifBlank { msg.serverMsgID }) {
+                                        val actionable = actionMessage ?: msg
+                                        MessageActionMenu(
+                                            message = actionable,
+                                            me = resolvedMe,
+                                            onDismiss = { actionMessage = null },
+                                            onCopy = {
+                                                val text = decodedText(actionable)
+                                                if (text.isNotBlank()) {
+                                                    clipboard.setText(AnnotatedString(text))
+                                                    viewModel.showNotice("已复制消息文本")
+                                                } else viewModel.showNotice("该消息没有可复制文本")
+                                                actionMessage = null
+                                            },
+                                            onForward = {
+                                                actionMessage = null
+                                                forwardSingle = actionable
+                                                viewModel.loadForwardTargets()
+                                                showForwardPicker = true
+                                            },
+                                            onSelect = { viewModel.enterSelection(actionable); actionMessage = null },
+                                            onQuote = { viewModel.setReplyMessage(actionable); actionMessage = null },
+                                            onRevoke = { actionMessage = null; viewModel.revokeMessage(actionable) },
+                                            onDetail = { detailMessage = actionable; actionMessage = null },
                                         )
                                     }
                                 }
@@ -412,6 +548,39 @@ fun ChatScreen(
             }
             if (s.loadingMore) {
                 Text("正在加载更早消息…", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.align(Alignment.TopCenter).padding(6.dp))
+            }
+            // 微信式「N 条新消息」悬浮入口：不在底部时收到新消息出现，点击回到底部
+            if (newMessageCount > 0 && !atBottom) {
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = MaterialTheme.colorScheme.primary,
+                    shadowElevation = 4.dp,
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(end = 14.dp, bottom = 14.dp)
+                        .clickable {
+                            newMessageCount = 0
+                            if (rows.isNotEmpty()) scope.launch { listState.animateScrollToItem(rows.lastIndex) }
+                        },
+                ) {
+                    Row(
+                        Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Icon(
+                            Icons.Rounded.KeyboardArrowDown,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onPrimary,
+                            modifier = Modifier.size(16.dp),
+                        )
+                        Spacer(Modifier.width(4.dp))
+                        Text(
+                            if (newMessageCount > 99) "99+ 条新消息" else "$newMessageCount 条新消息",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onPrimary,
+                        )
+                    }
+                }
             }
         }
 
@@ -435,6 +604,28 @@ fun ChatScreen(
         val maxChars = com.aim.core.common.BuildConfig.MAX_MESSAGE_CHARS
         val draftChars = s.draft.codePointCount(0, s.draft.length)
         val overLimit = draftChars > maxChars
+        if (s.groupDissolved) {
+            // 群解散 / 被移出后的只读底栏：不出现语音/表情/加号，只提示不可发送，历史消息照常查看与搜索
+            Surface(color = MaterialTheme.colorScheme.surface, tonalElevation = 2.dp) {
+                Column(Modifier.fillMaxWidth().navigationBarsPadding().imePadding()) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 10.dp)
+                            .height(46.dp)
+                            .clip(AimShapes.sm)
+                            .background(MaterialTheme.colorScheme.surfaceVariant),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = if (s.groupKicked) "你已被移出群聊，无法发送消息" else "无法在已解散的群聊中发消息",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+            }
+        } else
         Surface(color = MaterialTheme.colorScheme.surface, tonalElevation = 2.dp) {
             Column(Modifier.fillMaxWidth().navigationBarsPadding().imePadding()) {
                 // 接近上限才显示字数，避免日常输入时干扰；超出后变红并阻止发送
@@ -448,10 +639,11 @@ fun ChatScreen(
                     )
                 }
                 Row(
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 8.dp),
+                    // 微信式紧凑底栏：麦克风 / 输入框 / 表情 / 加号彼此贴紧，不留大片空隙
+                    modifier = Modifier.fillMaxWidth().padding(start = 4.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
                     verticalAlignment = Alignment.Bottom,
                 ) {
-                    IconButton(onClick = viewModel::toggleVoiceInputMode) {
+                    IconButton(onClick = viewModel::toggleVoiceInputMode, modifier = Modifier.size(40.dp)) {
                         Icon(
                             if (s.voiceInputMode) Icons.Rounded.Keyboard else Icons.Rounded.Mic,
                             contentDescription = if (s.voiceInputMode) "切换到文字输入" else "切换到语音输入",
@@ -538,6 +730,7 @@ fun ChatScreen(
                             focusManager.clearFocus()
                             viewModel.toggleEmoji()
                         },
+                        modifier = Modifier.size(40.dp),
                     ) {
                         Icon(
                             if (s.showEmoji) Icons.Rounded.Keyboard else Icons.Rounded.EmojiEmotions,
@@ -548,7 +741,7 @@ fun ChatScreen(
                         Surface(
                             shape = CircleShape,
                             color = if (overLimit) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.padding(bottom = 4.dp).size(42.dp).clickable { viewModel.send() },
+                            modifier = Modifier.padding(bottom = 1.dp).size(40.dp).clickable { viewModel.send() },
                         ) {
                             Box(contentAlignment = Alignment.Center) {
                                 Icon(
@@ -565,6 +758,7 @@ fun ChatScreen(
                                 focusManager.clearFocus()
                                 viewModel.toggleAttachmentMenu()
                             },
+                            modifier = Modifier.size(40.dp),
                         ) {
                             Icon(
                                 Icons.Rounded.Add,
@@ -584,6 +778,10 @@ fun ChatScreen(
                             viewModel.toggleAttachmentMenu()
                             imagePicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
                         },
+                        onTakePhoto = {
+                            viewModel.toggleAttachmentMenu()
+                            launchCamera()
+                        },
                         onPickVideo = {
                             viewModel.toggleAttachmentMenu()
                             videoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly))
@@ -595,6 +793,11 @@ fun ChatScreen(
                         onPickLocation = {
                             viewModel.toggleAttachmentMenu()
                             showLocationDialog = true
+                        },
+                        onPickCard = {
+                            viewModel.toggleAttachmentMenu()
+                            viewModel.loadFriends()
+                            showCardPicker = true
                         },
                     )
                 }
@@ -646,26 +849,6 @@ fun ChatScreen(
                 }
             }
         }
-    }
-
-    actionMessage?.let { msg ->
-        MessageActionSheet(
-            message = msg,
-            me = resolvedMe,
-            onDismiss = { actionMessage = null },
-            onCopy = {
-                val text = decodedText(msg)
-                if (text.isNotBlank()) {
-                    clipboard.setText(AnnotatedString(text))
-                    viewModel.showNotice("已复制消息文本")
-                } else viewModel.showNotice("该消息没有可复制文本")
-                actionMessage = null
-            },
-            onQuote = { viewModel.setReplyMessage(msg); actionMessage = null },
-            onRevoke = { actionMessage = null; viewModel.revokeMessage(msg) },
-            onSelect = { viewModel.enterSelection(msg); actionMessage = null },
-            onDetail = { detailMessage = msg; actionMessage = null },
-        )
     }
 
     detailMessage?.let { msg ->
@@ -732,6 +915,56 @@ fun ChatScreen(
         )
     }
 
+    if (showCardPicker) {
+        val filteredFriends = remember(s.friends, cardFilter) {
+            val q = cardFilter.trim()
+            if (q.isBlank()) s.friends
+            else s.friends.filter { it.displayName.contains(q, ignoreCase = true) || it.nickname.contains(q, ignoreCase = true) }
+        }
+        AlertDialog(
+            onDismissRequest = { showCardPicker = false },
+            title = { Text("选择名片") },
+            text = {
+                Column {
+                    AimTextField(cardFilter, { cardFilter = it }, label = "搜索好友")
+                    Spacer(Modifier.height(8.dp))
+                    when {
+                        s.loadingFriends && s.friends.isEmpty() -> Text(
+                            "正在加载好友…",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        filteredFriends.isEmpty() -> Text(
+                            if (s.friends.isEmpty()) "暂无可发送的好友" else "没有匹配的好友",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        else -> LazyColumn(Modifier.fillMaxWidth().heightIn(max = 320.dp)) {
+                            items(filteredFriends, key = { it.friendUserID }) { friend ->
+                                Row(
+                                    Modifier.fillMaxWidth().clip(AimShapes.md)
+                                        .clickable {
+                                            showCardPicker = false
+                                            cardFilter = ""
+                                            viewModel.sendCard(friend.friendUserID, friend.displayName, friend.faceURL)
+                                        }
+                                        .padding(vertical = 8.dp, horizontal = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    AimAvatar(name = friend.displayName, url = friend.faceURL, size = 36.dp)
+                                    Spacer(Modifier.width(10.dp))
+                                    Text(friend.displayName, style = MaterialTheme.typography.bodyMedium)
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { showCardPicker = false }) { Text("取消") } },
+            shape = AimShapes.lg,
+        )
+    }
+
     if (showClearConfirm) {
         AlertDialog(
             onDismissRequest = { showClearConfirm = false },
@@ -748,12 +981,84 @@ fun ChatScreen(
         )
     }
 
-    previewImage?.let { image ->
-        ImagePreviewDialog(body = image, mediaBaseUrl = s.mediaBaseUrl, onDismiss = { previewImage = null })
+    previewImage?.let { (msg, image) ->
+        ImagePreviewDialog(
+            body = image,
+            mediaBaseUrl = s.mediaBaseUrl,
+            onDismiss = { previewImage = null },
+            onSave = {
+                val target = image.url.ifBlank { image.thumbUrl }
+                saveImageToGallery(context, target, s.mediaBaseUrl, image.name, scope) { ok ->
+                    viewModel.showNotice(if (ok) "图片已保存到相册" else "保存失败，请检查存储权限或网络")
+                }
+            },
+            onForward = {
+                previewImage = null
+                viewModel.loadForwardTargets()
+                forwardImage = image
+                showForwardPicker = true
+            },
+            onLocate = {
+                previewImage = null
+                val idx = rows.indexOfFirst { it is ChatRow.MessageRow && it.message.let { m -> m.clientMsgID == msg.clientMsgID } }
+                if (idx >= 0) scope.launch { listState.animateScrollToItem(idx) }
+            },
+        )
     }
 
     fullText?.let { (sender, text) ->
         FullTextPageDialog(sender = sender, text = text, onDismiss = { fullText = null })
+    }
+
+    if (s.searchOpen) {
+        ChatSearchDialog(
+            query = s.searchQuery,
+            filter = s.searchFilter,
+            searching = s.searching,
+            results = s.searchResults,
+            me = resolvedMe,
+            isGroup = s.isGroup,
+            onQueryChange = viewModel::setSearchQuery,
+            onFilterChange = viewModel::setSearchFilter,
+            onClose = viewModel::closeSearch,
+            onPick = { msg ->
+                viewModel.closeSearch()
+                val idx = rows.indexOfFirst { it is ChatRow.MessageRow && it.message.let { m -> m.clientMsgID == msg.clientMsgID } }
+                if (idx >= 0) scope.launch { listState.animateScrollToItem(idx) }
+            },
+        )
+    }
+
+    if (showBgPicker) {
+        AimChatBackgroundDialog(current = s.chatBackground, onDismiss = { showBgPicker = false }) { index ->
+            showBgPicker = false
+            viewModel.setChatBackground(index)
+        }
+    }
+
+    if (showForwardPicker) {
+        ForwardTargetDialog(
+            targets = s.forwardTargets,
+            loading = s.loadingForwardTargets,
+            title = when {
+                forwardImage != null -> "转发图片到"
+                forwardSingle != null -> "转发到"
+                else -> "逐条转发到"
+            },
+            onDismiss = { showForwardPicker = false; forwardImage = null; forwardSingle = null },
+            onPick = { target ->
+                val image = forwardImage
+                val single = forwardSingle
+                showForwardPicker = false
+                forwardImage = null
+                forwardSingle = null
+                when {
+                    image != null -> viewModel.forwardImage(image.url.ifBlank { image.thumbUrl }, image.name, target.conversationID)
+                    single != null -> viewModel.forwardMessage(single, target.conversationID)
+                    else -> viewModel.forwardSelected(target.conversationID)
+                }
+            },
+        )
     }
 
     LaunchedEffect(s.permissionRequest) {
@@ -851,42 +1156,78 @@ private fun EmojiPanel(canSend: Boolean, onPick: (String) -> Unit, onSend: () ->
     }
 }
 
-/** 加号面板：微信式四宫格（图片 / 视频 / 文件 / 位置） */
+/** 加号面板：微信式 4 列 × 2 行，超过 8 项右滑翻页（图片 / 拍摄 / 视频 / 文件 / 位置 / 名片） */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun AttachmentPanel(
     onPickImage: () -> Unit,
+    onTakePhoto: () -> Unit,
     onPickVideo: () -> Unit,
     onPickFile: () -> Unit,
     onPickLocation: () -> Unit,
+    onPickCard: () -> Unit,
 ) {
+    data class AttachmentAction(val icon: ImageVector, val title: String, val onClick: () -> Unit)
+
+    val actions = remember(onPickImage, onTakePhoto, onPickVideo, onPickFile, onPickLocation, onPickCard) {
+        listOf(
+            AttachmentAction(Icons.Rounded.Image, "图片", onPickImage),
+            AttachmentAction(Icons.Rounded.PhotoCamera, "拍摄", onTakePhoto),
+            AttachmentAction(Icons.Rounded.Movie, "视频", onPickVideo),
+            AttachmentAction(Icons.Rounded.Description, "文件", onPickFile),
+            AttachmentAction(Icons.Rounded.LocationOn, "位置", onPickLocation),
+            AttachmentAction(Icons.Rounded.ContactPage, "名片", onPickCard),
+        )
+    }
+    val pages = remember(actions) { actions.chunked(PER_PAGE) }
+    val pagerState = rememberPagerState(pageCount = { pages.size })
+
     Surface(color = MaterialTheme.colorScheme.surfaceVariant, modifier = Modifier.fillMaxWidth()) {
         Column(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 14.dp)) {
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
-                AttachmentGridItem(Icons.Rounded.Image, "图片", onPickImage)
-                AttachmentGridItem(Icons.Rounded.Movie, "视频", onPickVideo)
-                AttachmentGridItem(Icons.Rounded.Description, "文件", onPickFile)
-                AttachmentGridItem(Icons.Rounded.LocationOn, "位置", onPickLocation)
+            HorizontalPager(state = pagerState, modifier = Modifier.fillMaxWidth()) { page ->
+                val chunk = pages.getOrElse(page) { emptyList() }
+                Column(Modifier.fillMaxWidth()) {
+                    chunk.chunked(COLUMNS).forEach { rowItems ->
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Start) {
+                            rowItems.forEach { action ->
+                                AttachmentGridItem(action.icon, action.title, Modifier.weight(1f), action.onClick)
+                            }
+                            repeat(COLUMNS - rowItems.size) { Spacer(Modifier.weight(1f)) }
+                        }
+                    }
+                }
             }
-            Spacer(Modifier.height(12.dp))
+            Spacer(Modifier.height(10.dp))
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center) {
-                Box(
-                    Modifier.size(6.dp).clip(CircleShape)
-                        .background(MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.35f)),
-                )
+                repeat(pages.size) { index ->
+                    val active = pagerState.currentPage == index
+                    Box(
+                        Modifier
+                            .padding(horizontal = 3.dp)
+                            .size(if (active) 7.dp else 6.dp)
+                            .clip(CircleShape)
+                            .background(
+                                MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = if (active) 0.55f else 0.25f),
+                            ),
+                    )
+                }
             }
         }
     }
 }
 
+private const val COLUMNS = 4
+private const val PER_PAGE = COLUMNS * 2
+
 @Composable
-private fun RowScope.AttachmentGridItem(
+private fun AttachmentGridItem(
     icon: ImageVector,
     title: String,
+    modifier: Modifier = Modifier,
     onClick: () -> Unit,
 ) {
     Column(
-        modifier = Modifier
-            .weight(1f)
+        modifier = modifier
             .clip(AimShapes.md)
             .clickable(onClick = onClick)
             .padding(vertical = 4.dp),
@@ -902,19 +1243,25 @@ private fun RowScope.AttachmentGridItem(
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+/**
+ * 微信式消息操作悬浮菜单：贴着被长按的气泡弹出，深色圆角条 + 横向图标动作。
+ * 动作顺序与微信一致：复制 / 转发 / 多选 / 引用 / 撤回（仅在 2 分钟内、本人发的消息上出现）。
+ */
 @Composable
-private fun MessageActionSheet(
+private fun MessageActionMenu(
     message: ChatMessage,
     me: String,
     onDismiss: () -> Unit,
     onCopy: () -> Unit,
+    onForward: () -> Unit,
+    onSelect: () -> Unit,
     onQuote: () -> Unit,
     onRevoke: () -> Unit,
-    onSelect: () -> Unit,
     onDetail: () -> Unit,
 ) {
-    val canQuote = MessageContent.decode(message) is MessageBody.Text || MessageContent.decode(message) is MessageBody.Quote
+    val decoded = MessageContent.decode(message)
+    val canCopy = decodedText(message).isNotBlank()
+    val canQuote = decoded is MessageBody.Text || decoded is MessageBody.Quote
     var now by remember(message.clientMsgID) { mutableStateOf(System.currentTimeMillis()) }
     LaunchedEffect(message.clientMsgID) {
         while (true) {
@@ -923,28 +1270,62 @@ private fun MessageActionSheet(
         }
     }
     val canRevoke = MessageRevokePolicy.canRevoke(message, me, now)
-    ModalBottomSheet(onDismissRequest = onDismiss, containerColor = MaterialTheme.colorScheme.surface) {
-        Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp)) {
-            Text("消息操作", style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(vertical = 6.dp))
-            ActionRow(Icons.Rounded.ContentCopy, "复制文本", onCopy)
-            if (canQuote) ActionRow(Icons.Rounded.FormatQuote, "引用回复", onQuote)
-            if (canRevoke) ActionRow(Icons.Rounded.Undo, "撤回", onRevoke)
-            ActionRow(Icons.Rounded.Close, "多选", onSelect)
-            ActionRow(Icons.Rounded.Info, "消息详情", onDetail)
-            Spacer(Modifier.height(16.dp))
+    val canForward = decoded is MessageBody.Text || decoded is MessageBody.Quote
+
+    Popup(
+        popupPositionProvider = MessageMenuPositionProvider,
+        onDismissRequest = onDismiss,
+        properties = PopupProperties(focusable = true),
+    ) {
+        Surface(
+            shape = RoundedCornerShape(10.dp),
+            color = Color(0xFF4C4C4C),
+            shadowElevation = 8.dp,
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 6.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                if (canCopy) MenuAction(Icons.Rounded.ContentCopy, "复制", onCopy)
+                if (canForward) MenuAction(Icons.Rounded.Forward, "转发", onForward)
+                MenuAction(Icons.Rounded.Check, "多选", onSelect)
+                if (canQuote) MenuAction(Icons.Rounded.FormatQuote, "引用", onQuote)
+                if (canRevoke) MenuAction(Icons.Rounded.Undo, "撤回", onRevoke)
+                MenuAction(Icons.Rounded.Info, "详情", onDetail)
+            }
         }
     }
 }
 
 @Composable
-private fun ActionRow(icon: androidx.compose.ui.graphics.vector.ImageVector, title: String, onClick: () -> Unit) {
-    Row(
-        modifier = Modifier.fillMaxWidth().clickable(onClick = onClick).padding(vertical = 12.dp),
-        verticalAlignment = Alignment.CenterVertically,
+private fun MenuAction(icon: ImageVector, title: String, onClick: () -> Unit) {
+    Column(
+        modifier = Modifier
+            .width(56.dp)
+            .clip(RoundedCornerShape(8.dp))
+            .clickable(onClick = onClick)
+            .padding(vertical = 4.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        Icon(icon, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(20.dp))
-        Spacer(Modifier.width(12.dp))
-        Text(title, style = MaterialTheme.typography.bodyLarge)
+        Icon(icon, contentDescription = title, tint = Color.White, modifier = Modifier.size(22.dp))
+        Spacer(Modifier.height(4.dp))
+        Text(title, style = MaterialTheme.typography.labelSmall, color = Color.White)
+    }
+}
+
+/** 悬浮菜单定位：盖在被长按的那条消息上（微信效果），超出屏幕时自动收进可见区域。 */
+private object MessageMenuPositionProvider : PopupPositionProvider {
+    override fun calculatePosition(
+        anchorBounds: IntRect,
+        windowSize: IntSize,
+        layoutDirection: LayoutDirection,
+        popupContentSize: IntSize,
+    ): IntOffset {
+        val x = (anchorBounds.left + anchorBounds.width / 2 - popupContentSize.width / 2)
+            .coerceIn(8, (windowSize.width - popupContentSize.width - 8).coerceAtLeast(8))
+        val y = (anchorBounds.top + (anchorBounds.height - popupContentSize.height) / 2)
+            .coerceIn(96, (windowSize.height - popupContentSize.height - 24).coerceAtLeast(96))
+        return IntOffset(x, y)
     }
 }
 
@@ -964,4 +1345,201 @@ private fun decodedText(msg: ChatMessage): String = when (val b = MessageContent
     is MessageBody.Card -> "${b.nickname} (${b.userID})"
     is MessageBody.File -> b.name
     else -> ""
+}
+
+// ---------------------------------------------------------------------------
+// 聊天背景的配色与选择弹窗复用 core:design 的 AimChatBackgroundDialog（会话级与全局默认共用）
+// ---------------------------------------------------------------------------
+
+// ---------------------------------------------------------------------------
+// 聊天内查找聊天记录（按关键词 + 分类筛选）
+// ---------------------------------------------------------------------------
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun ChatSearchDialog(
+    query: String,
+    filter: com.aim.core.sdk.HistoryFilter,
+    searching: Boolean,
+    results: List<ChatMessage>,
+    me: String,
+    isGroup: Boolean,
+    onQueryChange: (String) -> Unit,
+    onFilterChange: (com.aim.core.sdk.HistoryFilter) -> Unit,
+    onClose: () -> Unit,
+    onPick: (ChatMessage) -> Unit,
+) {
+    Dialog(onDismissRequest = onClose, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        Surface(color = MaterialTheme.colorScheme.background, modifier = Modifier.fillMaxSize()) {
+            Column(Modifier.fillMaxSize().statusBarsPadding()) {
+                Row(
+                    Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    IconButton(onClick = onClose) { Icon(Icons.Rounded.ArrowBack, contentDescription = "返回") }
+                    Box(Modifier.weight(1f)) {
+                        AimTextField(
+                            value = query,
+                            onValueChange = onQueryChange,
+                            label = "搜索聊天记录",
+                        )
+                    }
+                }
+                Row(
+                    Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    com.aim.core.sdk.HistoryFilter.values().forEach { f ->
+                        val selected = f == filter
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant,
+                            modifier = Modifier.clickable { onFilterChange(f) },
+                        ) {
+                            Text(
+                                f.label,
+                                style = MaterialTheme.typography.labelMedium,
+                                color = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                            )
+                        }
+                    }
+                }
+                when {
+                    searching -> AimLoading("正在查找…")
+                    results.isEmpty() -> AimEmptyState(
+                        title = if (query.isBlank()) "没有匹配的聊天记录" else "没有找到「$query」",
+                        message = "查找范围为本机已同步的最近 300 条消息",
+                    )
+                    else -> LazyColumn(Modifier.fillMaxSize()) {
+                        items(results, key = { it.clientMsgID.ifBlank { it.serverMsgID } }) { msg ->
+                            Column(
+                                Modifier.fillMaxWidth().clickable { onPick(msg) }.padding(horizontal = 16.dp, vertical = 10.dp),
+                            ) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Text(
+                                        if (msg.sendID == me) "我" else msg.senderNickname.ifBlank { if (isGroup) "群成员" else "对方" },
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                    Spacer(Modifier.weight(1f))
+                                    Text(AimFormat.time(msg.sendTime), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
+                                Spacer(Modifier.height(2.dp))
+                                Text(
+                                    searchPreview(msg),
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    maxLines = 3,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+private fun searchPreview(msg: ChatMessage): String = when (val b = MessageContent.decode(msg)) {
+    is MessageBody.Image -> "[图片] ${b.name}"
+    is MessageBody.Video -> "[视频] ${b.name}"
+    is MessageBody.File -> "[文件] ${b.name}"
+    is MessageBody.Voice -> "[语音] ${if (b.duration > 0) "${b.duration}″" else ""}"
+    is MessageBody.Location -> "[位置] ${b.description}"
+    is MessageBody.Card -> "[名片] ${b.nickname}"
+    is MessageBody.Quote -> b.text
+    is MessageBody.Text -> b.text
+    is MessageBody.Notice -> b.label
+    else -> msg.preview
+}
+
+// ---------------------------------------------------------------------------
+// 转发目标选择
+// ---------------------------------------------------------------------------
+
+@Composable
+private fun ForwardTargetDialog(
+    targets: List<com.aim.core.model.ConversationItem>,
+    loading: Boolean,
+    title: String,
+    onDismiss: () -> Unit,
+    onPick: (com.aim.core.model.ConversationItem) -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(title) },
+        text = {
+            when {
+                loading && targets.isEmpty() -> Text("正在加载会话…", style = MaterialTheme.typography.bodySmall)
+                targets.isEmpty() -> Text("暂无其他会话可转发", style = MaterialTheme.typography.bodySmall)
+                else -> LazyColumn(Modifier.fillMaxWidth().heightIn(max = 360.dp)) {
+                    items(targets, key = { it.conversationID }) { item ->
+                        // 与消息列表一致：没有名字的会话按类型兜底，避免出现空白行
+                        val label = item.title.ifBlank { if (item.isGroup) "群聊" else "用户" }
+                        Row(
+                            Modifier.fillMaxWidth().clip(AimShapes.md).clickable { onPick(item) }.padding(vertical = 8.dp, horizontal = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            AimAvatar(name = label, url = item.faceURL, size = 36.dp)
+                            Spacer(Modifier.width(10.dp))
+                            Text(label, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = onDismiss) { Text("取消") } },
+        shape = AimShapes.lg,
+    )
+}
+
+// ---------------------------------------------------------------------------
+// 保存图片到相册
+// ---------------------------------------------------------------------------
+
+private fun saveImageToGallery(
+    context: Context,
+    url: String,
+    base: String,
+    name: String,
+    scope: kotlinx.coroutines.CoroutineScope,
+    onDone: (Boolean) -> Unit,
+) {
+    scope.launch {
+        val ok = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            runCatching {
+                val resolved = MediaUrl.resolve(url, base)
+                val bitmap = if (resolved.startsWith("http", true)) {
+                    val conn = java.net.URL(resolved).openConnection()
+                    conn.connectTimeout = 15_000
+                    conn.readTimeout = 20_000
+                    conn.getInputStream().use { android.graphics.BitmapFactory.decodeStream(it) }
+                } else {
+                    context.contentResolver.openInputStream(Uri.parse(resolved))?.use { android.graphics.BitmapFactory.decodeStream(it) }
+                } ?: return@runCatching false
+
+                val fileName = name.ifBlank { "AIM_${System.currentTimeMillis()}.jpg" }
+                if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
+                    val values = android.content.ContentValues().apply {
+                        put(android.provider.MediaStore.Images.Media.DISPLAY_NAME, fileName)
+                        put(android.provider.MediaStore.Images.Media.MIME_TYPE, "image/jpeg")
+                        put(android.provider.MediaStore.Images.Media.RELATIVE_PATH, "Pictures/AIM")
+                    }
+                    val uri = context.contentResolver.insert(android.provider.MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
+                        ?: return@runCatching false
+                    context.contentResolver.openOutputStream(uri)?.use { out ->
+                        bitmap.compress(android.graphics.Bitmap.CompressFormat.JPEG, 95, out)
+                    } ?: return@runCatching false
+                    true
+                } else {
+                    val dir = File(context.getExternalFilesDir(null), "Pictures").apply { mkdirs() }
+                    val out = File(dir, fileName)
+                    out.outputStream().use { bitmap.compress(android.graphics.Bitmap.CompressFormat.JPEG, 95, it) }
+                    true
+                }
+            }.getOrDefault(false)
+        }
+        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) { onDone(ok) }
+    }
 }

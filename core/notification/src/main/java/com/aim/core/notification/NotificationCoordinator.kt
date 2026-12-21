@@ -128,13 +128,14 @@ class NotificationCoordinator @Inject constructor(
         val unread = maxOf(item?.unreadCount ?: 0, localCount)
 
         val allowSound = soundEnabled && !dnd && !muted
+        val vibrate = settings.vibrationEnabled.first()
         val background = !AimAppState.appInForeground
-        // Foreground: play in-app sound ourselves and post a silent notification (never both).
-        // Background: Android notification channel owns playback of message.wav.
-        val soundViaChannel = background && allowSound
-        if (!background && allowSound) {
-            AimSoundPlayer.playMessage()
+        // 微信行为：应用在前台时只在应用内播提示音，不往通知栏推消息（避免前台重复打扰）。
+        if (!background) {
+            if (allowSound) AimSoundPlayer.playMessage()
+            return@withLock
         }
+        // Background: Android notification channel owns playback of message.wav.
         helper.postMessage(
             accountID = me,
             conversationID = convID,
@@ -144,7 +145,8 @@ class NotificationCoordinator @Inject constructor(
             time = time,
             unreadCount = unread,
             previewVisible = preview,
-            soundViaChannel = soundViaChannel,
+            soundViaChannel = allowSound,
+            vibrate = vibrate,
         )
     }
 

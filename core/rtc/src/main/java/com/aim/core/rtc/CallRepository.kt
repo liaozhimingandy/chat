@@ -564,6 +564,22 @@ class CallRepository @Inject constructor(
     private suspend fun participantsFor(groupID: String, callID: String): List<CallParticipantUi> {
         val raw = sdk.ensureClient().group.participants(callID)
         val members = groupMembersCached(groupID, rawParticipants = raw.map { it.userID })
+        // 现网 AAR 的 participants 反序列化拿不到字段（userID/identity 全空，只保留条数），
+        // 这种情况下用「条数 + 群成员昵称缓存」兜底，至少按真实人数显示姓名而不是一排「成员」。
+        if (raw.isNotEmpty() && raw.all { it.userID.isBlank() && it.identity.isBlank() }) {
+            val me = sdk.currentUserID()
+            val ordered = members.entries.sortedByDescending { it.key == me }
+            if (ordered.isNotEmpty()) {
+                return ordered.take(raw.size).map { (uid, profile) ->
+                    CallParticipantUi(
+                        userID = uid,
+                        nickname = profile.first,
+                        faceURL = profile.second,
+                        isLocal = uid == me,
+                    )
+                }
+            }
+        }
         return raw.map { p ->
             val profile = members[p.userID]
             CallParticipantUi(
@@ -583,7 +599,8 @@ class CallRepository @Inject constructor(
         if (groupID.isBlank()) return emptyMap()
         val unknown = rawParticipants.any { it.isNotBlank() && it !in groupMemberCache }
         if (groupMemberCacheID == groupID && groupMemberCache.isNotEmpty() && !unknown) return groupMemberCache
-        val members = runCatching { sdk.ensureClient().im.groupMembers(groupID, 0, 200, 0) }.getOrDefault(emptyList())
+        // SDK 参数顺序 (groupID, filter, offset, count)：用命名参数，避免把 count 传成 offset 导致分页越界
+        val members = runCatching { sdk.ensureClient().im.groupMembers(groupID, count = 200) }.getOrDefault(emptyList())
         val map = members.associate { it.userID to (it.nickname.orEmpty() to it.faceURL.orEmpty()) }
         if (map.isNotEmpty() || groupMemberCacheID != groupID) {
             groupMemberCacheID = groupID
@@ -807,6 +824,11 @@ class CallRepository @Inject constructor(
         )
         val active = toActiveGroup(call, outgoing = true)
         _state.update { it.copy(active = active, incoming = null, error = null) }
+        // 主动发起群视频时默认打开自己的摄像头（微信行为），否则会显示「摄像头已关」。
+        if (video) {
+            runCatching { sdk.ensureClient().media.camera(true) }
+            _state.update { s -> s.copy(active = s.active?.copy(localVideoEnabled = true)) }
+        }
         syncCallService()
     }
 

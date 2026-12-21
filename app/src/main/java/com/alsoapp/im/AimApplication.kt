@@ -8,8 +8,10 @@ import com.aim.core.common.AimVoicePlayer
 import com.aim.core.common.GroupRemarkStore
 import com.aim.core.common.NetworkStatus
 import com.aim.core.notification.NotificationCoordinator
+import com.aim.core.navigation.LinkRouter
 import com.aim.core.rtc.CallRepository
 import com.aim.core.sdk.AimSdkManager
+import com.aim.feature.browser.BrowserActivity
 import dagger.hilt.android.HiltAndroidApp
 import javax.inject.Inject
 
@@ -28,6 +30,8 @@ class AimApplication : Application() {
         GroupRemarkStore.init(this) { sdk.currentUserID() }
         // 网络可用性监听：消息页据此展示「当前网络不可用」横幅
         NetworkStatus.bind(this)
+        // 全 App 唯一的链接入口：普通 http/https 一律在 AIM 内置浏览器打开
+        LinkRouter.installBrowser { context, url -> BrowserActivity.start(context, url) }
         // A fresh process cannot have an in-flight message upload; any staging files under these
         // folders are leftovers from a killed process. Persisted outbox metadata lives separately.
         Thread {

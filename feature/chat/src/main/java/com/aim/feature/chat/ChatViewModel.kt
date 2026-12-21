@@ -16,6 +16,7 @@ import com.aim.core.common.MediaUrl
 import com.aim.core.model.ChatMessage
 import com.aim.core.model.ContentTypes
 import com.aim.core.model.ConversationIds
+import com.aim.core.model.Friend
 import com.aim.core.model.MessageBody
 import com.aim.core.model.MessageContent
 import com.aim.core.model.MessageRevokePolicy
@@ -23,6 +24,7 @@ import com.aim.core.model.MessageStatus
 import com.aim.core.model.OutboxEntry
 import com.aim.core.sdk.AimSdkManager
 import com.aim.core.sdk.AuthRepository
+import com.aim.core.sdk.ContactRepository
 import com.aim.core.sdk.ConversationRepository
 import com.aim.core.sdk.MediaRepository
 import com.aim.core.sdk.MessageRepository
@@ -53,6 +55,10 @@ data class ChatUiState(
     val title: String = "",
     val faceURL: String = "",
     val memberCount: Int = 0,
+    /** 群已解散：会话保留，可查看/搜索历史消息，但底部输入区不可用，语音/视频通话入口不出现 */
+    val groupDissolved: Boolean = false,
+    /** 群已解散的原因是被管理员移出（true）还是群解散（false），仅用于文案 */
+    val groupKicked: Boolean = false,
     val isMineOwner: Boolean = false,
     val messages: List<ChatMessage> = emptyList(),
     val loading: Boolean = true,
@@ -81,6 +87,21 @@ data class ChatUiState(
     val isPinned: Boolean = false,
     val mediaBaseUrl: String = "",
     val permissionRequest: String? = null,
+    /** 名片选择器用的好友列表（按显示名排序） */
+    val friends: List<Friend> = emptyList(),
+    val loadingFriends: Boolean = false,
+    /** 转发目标会话（选择会话 / 逐条转发时使用） */
+    val forwardTargets: List<com.aim.core.model.ConversationItem> = emptyList(),
+    val loadingForwardTargets: Boolean = false,
+    /** 聊天内查找聊天记录 */
+    val searchOpen: Boolean = false,
+    val searchQuery: String = "",
+    val searchFilter: com.aim.core.sdk.HistoryFilter = com.aim.core.sdk.HistoryFilter.ALL,
+    val searching: Boolean = false,
+    val searchResults: List<ChatMessage> = emptyList(),
+    val searchScannedAll: Boolean = false,
+    /** 聊天背景：0 = 跟随主题，其余为预设背景索引 */
+    val chatBackground: Int = 0,
 )
 
 @HiltViewModel
@@ -90,6 +111,8 @@ class ChatViewModel @Inject constructor(
     private val auth: AuthRepository,
     private val messageRepo: MessageRepository,
     private val conversationRepo: ConversationRepository,
+    private val dissolvedRegistry: com.aim.core.sdk.GroupDissolvedRegistry,
+    private val contactsRepo: ContactRepository,
     private val mediaRepo: MediaRepository,
     private val settings: SettingsStore,
     private val outbox: ChatOutboxDispatcher,
@@ -116,6 +139,8 @@ class ChatViewModel @Inject constructor(
     private var groupCountCache: Int = 0
 
     init {
+        // 打开被「不显示」的会话时恢复显示，避免用户进入后又从列表消失
+        viewModelScope.launch { runCatching { conversationRepo.restoreConversation(conversationID) } }
         // 群备注是本地「仅自己可见」的资料，改完立刻刷新聊天页标题
         viewModelScope.launch {
             com.aim.core.common.GroupRemarkStore.version.collect { version ->
@@ -130,6 +155,14 @@ class ChatViewModel @Inject constructor(
         viewModelScope.launch {
             val base = runCatching { settings.serverConfigOnce().apiUrl }.getOrNull().orEmpty()
             if (base.isNotBlank()) _state.update { it.copy(mediaBaseUrl = base) }
+        }
+        // 聊天背景：单会话设置优先，未设置时回落到全局默认背景（0 = 主题默认）
+        viewModelScope.launch {
+            kotlinx.coroutines.flow.combine(
+                settings.chatBackground(me, conversationID),
+                settings.defaultChatBackground,
+            ) { conv, default -> if (conv != 0) conv else default }
+                .collect { index -> _state.update { it.copy(chatBackground = index) } }
         }
         viewModelScope.launch {
             outbox.progress.collect { p ->
@@ -214,6 +247,37 @@ class ChatViewModel @Inject constructor(
                         val msg = event.message
                         if (msg != null && belongsToConversation(msg)) mergeIncoming(msg)
                     }
+                    is AimSdkEvent.Group -> {
+                        // 正在聊天时群被解散 / 我被管理员移出：立刻切只读态（输入区禁用、通话入口消失、人数归 0）
+                        val gid = event.groupID.ifBlank { event.data.groupID }
+                        // 自己退群：会话与记录都删掉，聊天页直接退出，不要切成只读态
+                        if (dissolvedRegistry.isSelfQuit(gid)) return@collect
+                        val retiredNow = event.type == "im.group.dismissed" || event.type == "im.group.joined_deleted"
+                        if (retiredNow && _state.value.isGroup && gid == _state.value.peerID) {
+                            val kicked = event.type == "im.group.joined_deleted" &&
+                                !dissolvedRegistry.isSelfQuit(gid)
+                            viewModelScope.launch {
+                                val uid = me
+                                if (uid.isNotBlank() && (kicked || event.type == "im.group.dismissed")) {
+                                    runCatching {
+                                        val name = event.data.groupName.ifBlank { groupNameCache }
+                                        if (kicked) dissolvedRegistry.markKicked(uid, gid, name)
+                                        else dissolvedRegistry.markDissolved(uid, gid, name)
+                                    }
+                                }
+                                groupCountCache = 0
+                                _state.update {
+                                    it.copy(
+                                        groupDissolved = true,
+                                        groupKicked = kicked,
+                                        memberCount = 0,
+                                        title = com.aim.core.common.groupTitle(it.peerID, groupNameCache, 0),
+                                    )
+                                }
+                                runCatching { conversationRepo.refresh() }
+                            }
+                        }
+                    }
                     else -> Unit
                 }
             }
@@ -230,19 +294,38 @@ class ChatViewModel @Inject constructor(
             var face = ""
             var memberCount = 0
             var warning: String? = null
-            val client = sdk.ensureClient()
+            var dissolved = false
+            var kicked = false
+            // 无网络时 SDK 可能还没登录成功：这里不直接抛错，先用本机会话/消息快照把聊天页撑起来
+            val client = runCatching { sdk.ensureClient() }.getOrNull()
+            if (client == null) warning = "当前无网络，已显示本机保存的聊天记录"
             if (isGroup) {
-                val g = runCatching { client.im.groupsInfo(listOf(peer)).firstOrNull() }.getOrNull()
-                memberCount = g?.memberCount ?: 0
-                groupNameCache = g?.groupName.orEmpty()
+                runCatching { dissolvedRegistry.ensureLoaded(uid) }
+                val g = client?.let { c -> runCatching { c.im.groupsInfo(listOf(peer)).firstOrNull() }.getOrNull() }
+                dissolved = dissolvedRegistry.isRetired(peer) || g?.status == GROUP_STATUS_DISMISSED
+                kicked = dissolvedRegistry.isKicked(peer)
+                g?.groupName?.takeIf { it.isNotBlank() }?.let { dissolvedRegistry.rememberGroup(peer, it) }
+                groupNameCache = g?.groupName.orEmpty().ifBlank { dissolvedRegistry.nameOf(peer) }
+                // 群解散后人数按 0 展示（与微信群解散态一致），不残留解散前的人数
+                memberCount = if (dissolved) 0 else g?.memberCount ?: 0
                 groupCountCache = memberCount
                 // 群标题统一为「备注/群名（人数）」：备注仅自己可见，群名空则「群聊」，人数运行时取值，绝不展示群 ID
-                title = com.aim.core.common.groupTitle(peer, g?.groupName.orEmpty(), memberCount)
-                if (g == null) warning = "群聊不存在或你已不在群中"
+                title = com.aim.core.common.groupTitle(peer, groupNameCache, memberCount)
+                // 只有服务端明确返回「查不到群」才提示；网络异常不能误报成群不存在
+                if (!dissolved && client != null && g == null) warning = "群聊不存在或你已不在群中"
             } else {
-                val u = runCatching { client.user.usersInfo(listOf(peer)).firstOrNull() }.getOrNull()
-                if (u == null) warning = "对方账号不存在或已注销，无法发送消息；请从通讯录选择有效的联系人"
-                title = u?.nickname?.ifBlank { peer } ?: if (peer == uid) "我" else peer
+                var lookupError: Throwable? = null
+                val u = client?.let { c ->
+                    runCatching { c.user.usersInfo(listOf(peer)).firstOrNull() }
+                        .onFailure { lookupError = it }
+                        .getOrNull()
+                }
+                // 网络异常时沿用会话列表里的昵称，不要把「连不上」说成「账号不存在」
+                if (u == null && client != null && lookupError == null) {
+                    warning = "对方账号不存在或已注销，无法发送消息；请从通讯录选择有效的联系人"
+                }
+                title = u?.nickname?.ifBlank { peer }
+                    ?: if (peer == uid) "我" else peer
                 face = u?.faceURL.orEmpty()
             }
             val mediaBase = runCatching { settings.serverConfigOnce().apiUrl }.getOrNull().orEmpty()
@@ -258,14 +341,25 @@ class ChatViewModel @Inject constructor(
                 savedDraft = item.draft
                 muted = item.muted
                 pinned = item.isPinned
+                // 离线拿不到对方资料时，用会话列表里的昵称补上标题
+                if (title == peer && item.title.isNotBlank()) {
+                    title = item.title
+                    if (face.isBlank()) face = item.faceURL
+                }
             }
-            val page = messageRepo.loadHistory(conversationID, "", 30)
+            // 已解散的群仍要能看历史：拉取失败时按空列表降级，不要让页面整体报错
+            val page = runCatching { messageRepo.loadHistory(conversationID, "", 30) }
+                .getOrElse { e ->
+                    if (dissolved) com.aim.core.model.MessagePage(emptyList(), true) else throw e
+                }
             val messages = page.messages
             oldestLoadedCursor = page.nextCursor
             val divider = if (initialUnread > 0) (messages.size - initialUnread).coerceAtLeast(0) else -1
             val adoptedDraft = _state.value.draft.ifBlank { savedDraft }
             _state.update { it.copy(
                 isGroup = isGroup, peerID = peer, title = title, faceURL = face, memberCount = memberCount,
+                groupDissolved = dissolved,
+                groupKicked = kicked,
                 messages = messages, loading = false, isEnd = page.isEnd, unreadDividerIndex = divider,
                 draft = adoptedDraft,
                 muted = muted, isPinned = pinned,
@@ -354,6 +448,7 @@ class ChatViewModel @Inject constructor(
         "video" -> ContentTypes.VIDEO
         "file" -> ContentTypes.FILE
         "location" -> ContentTypes.LOCATION
+        "card" -> ContentTypes.CARD
         "voice" -> ContentTypes.VOICE
         else -> ContentTypes.TEXT
     }
@@ -384,6 +479,10 @@ class ChatViewModel @Inject constructor(
         "video" -> entry.uri.takeIf { it.isNotBlank() }?.let { OutgoingPayload.Video(Uri.parse(it), entry.fileName) }
         "file" -> entry.uri.takeIf { it.isNotBlank() }?.let { OutgoingPayload.FileAttachment(Uri.parse(it), entry.fileName) }
         "location" -> OutgoingPayload.Location(entry.text, entry.longitude, entry.latitude)
+        "card" -> runCatching {
+            val o = JSONObject(entry.content)
+            OutgoingPayload.Card(o.optString("userID"), o.optString("nickname"), o.optString("faceURL"))
+        }.getOrNull()?.takeIf { it.userID.isNotBlank() }
         "voice" -> if (entry.localPath.isNotBlank()) OutgoingPayload.Voice(File(entry.localPath), entry.duration) else null
         else -> null
     }
@@ -529,6 +628,13 @@ class ChatViewModel @Inject constructor(
                         error = null,
                     )
                 }
+                // 本地先标记撤回，保证回到消息页立刻看到「消息已撤回」（不依赖服务端事件回环）
+                conversationRepo.noteLocalRevoke(
+                    conversationID = conversationID,
+                    clientMsgID = message.clientMsgID,
+                    serverMsgID = message.serverMsgID,
+                    revokeTime = revoked.sendTime,
+                )
                 runCatching { conversationRepo.refresh() }
             } catch (t: Throwable) {
                 val mapped = sdk.mapError(t)
@@ -601,6 +707,10 @@ class ChatViewModel @Inject constructor(
 
     fun send() {
         val s = _state.value
+        if (s.groupDissolved) {
+            _state.value = s.copy(notice = "群聊已解散，无法发送消息")
+            return
+        }
         val text = s.draft.trim()
         if (text.isEmpty()) return
         // 单条文本上限：编译期可配置（core:common 的 BuildConfig.MAX_MESSAGE_CHARS，默认 512）。
@@ -701,6 +811,11 @@ class ChatViewModel @Inject constructor(
             is OutgoingPayload.Voice -> ContentTypes.VOICE to JSONObject()
                 .put("duration", payload.duration)
                 .put("localPath", payload.file.absolutePath)
+                .toString()
+            is OutgoingPayload.Card -> ContentTypes.CARD to JSONObject()
+                .put("userID", payload.userID)
+                .put("nickname", payload.nickname)
+                .put("faceURL", payload.faceURL)
                 .toString()
         }
         return ChatMessage(
@@ -821,8 +936,184 @@ class ChatViewModel @Inject constructor(
         enqueueSend(OutgoingPayload.Location(description.trim().ifBlank { "位置" }, longitude, latitude))
     }
 
-    fun toggleMuted() {
-        val target = !_state.value.muted
+    /** 名片：选择一位好友后发送，对方点开可按 userID 添加好友 */
+    fun loadFriends() {
+        if (_state.value.loadingFriends) return
+        _state.update { it.copy(loadingFriends = true) }
+        viewModelScope.launch {
+            runCatching { contactsRepo.refresh() }
+            val list = contactsRepo.state.value.friends.sortedBy { it.displayName }
+            _state.update { it.copy(friends = list, loadingFriends = false) }
+        }
+    }
+
+    fun sendCard(userID: String, nickname: String, faceURL: String) {
+        if (userID.isBlank()) {
+            _state.update { it.copy(error = "名片用户不存在") }
+            return
+        }
+        _state.update { it.copy(attachmentMenuOpen = false, error = null, notice = null) }
+        enqueueSend(OutgoingPayload.Card(userID.trim(), nickname.trim().ifBlank { userID.trim() }, faceURL.trim()))
+    }
+
+    // ---- 聊天内查找聊天记录（微信：聊天页 → 查找聊天记录） ----
+
+    fun openSearch() {
+        _state.update { it.copy(searchOpen = true, searchQuery = "", searchResults = emptyList(), searchFilter = com.aim.core.sdk.HistoryFilter.ALL) }
+        runSearch("", com.aim.core.sdk.HistoryFilter.ALL)
+    }
+
+    fun closeSearch() {
+        _state.update { it.copy(searchOpen = false, searchResults = emptyList(), searching = false) }
+    }
+
+    fun setSearchQuery(text: String) {
+        _state.update { it.copy(searchQuery = text) }
+        runSearch(text, _state.value.searchFilter)
+    }
+
+    fun setSearchFilter(filter: com.aim.core.sdk.HistoryFilter) {
+        _state.update { it.copy(searchFilter = filter) }
+        runSearch(_state.value.searchQuery, filter)
+    }
+
+    private fun runSearch(query: String, filter: com.aim.core.sdk.HistoryFilter) {
+        viewModelScope.launch {
+            _state.update { it.copy(searching = true) }
+            val result = runCatching { messageRepo.searchHistory(conversationID, query, filter) }
+            _state.update {
+                it.copy(
+                    searching = false,
+                    searchResults = result.getOrDefault(emptyList()),
+                    searchScannedAll = result.isSuccess,
+                )
+            }
+            result.onFailure { t -> _state.update { it.copy(error = "查找失败：${sdk.mapError(t).message}") } }
+        }
+    }
+
+    // ---- 转发（微信：多选 → 逐条转发 / 图片预览 → 转发） ----
+
+    fun loadForwardTargets() {
+        if (_state.value.loadingForwardTargets) return
+        _state.update { it.copy(loadingForwardTargets = true) }
+        viewModelScope.launch {
+            runCatching { conversationRepo.refresh() }
+            val list = conversationRepo.state.value.items.filter { it.conversationID != conversationID }
+            _state.update { it.copy(forwardTargets = list, loadingForwardTargets = false) }
+        }
+    }
+
+    /** 长按菜单「转发」：转发单条消息（当前仅支持文本类内容）。 */
+    fun forwardMessage(message: ChatMessage, targetConversationID: String) {
+        val text = decodedTextOf(message).orEmpty()
+        if (text.isBlank()) {
+            _state.update { it.copy(error = "该消息暂不支持转发（当前仅支持文本类消息）") }
+            return
+        }
+        viewModelScope.launch {
+            runCatching { messageRepo.sendText(targetConversationID, text) }
+                .onSuccess {
+                    runCatching { conversationRepo.refresh() }
+                    _state.update { s -> s.copy(notice = "已转发") }
+                }
+                .onFailure { t -> _state.update { s -> s.copy(error = "转发失败：${sdk.mapError(t).message}") } }
+        }
+    }
+
+    /** 逐条转发选中消息中的文本类内容；图片/视频/文件受协议限制暂不转发。 */
+    fun forwardSelected(targetConversationID: String) {
+        val st = _state.value
+        val messages = st.messages.filter { (it.clientMsgID.ifBlank { it.serverMsgID }) in st.selectedIDs }
+        if (messages.isEmpty()) {
+            _state.update { it.copy(error = "请先选择要转发的消息") }
+            return
+        }
+        val texts = messages.mapNotNull { decodedTextOf(it) }.filter { it.isNotBlank() }
+        val skipped = messages.size - texts.size
+        if (texts.isEmpty()) {
+            _state.update { it.copy(error = "选中的消息暂不支持转发（当前仅支持文本类消息）") }
+            return
+        }
+        viewModelScope.launch {
+            var failed = 0
+            texts.forEach { text ->
+                runCatching { messageRepo.sendText(targetConversationID, text) }.onFailure { failed++ }
+            }
+            runCatching { conversationRepo.refresh() }
+            _state.update {
+                it.copy(
+                    selectionMode = false, selectedIDs = emptySet(),
+                    notice = buildString {
+                        append("已转发 ${texts.size} 条消息")
+                        if (skipped > 0) append("，${skipped} 条非文本消息未转发")
+                        if (failed > 0) append("，${failed} 条失败")
+                    },
+                )
+            }
+        }
+    }
+
+    /** 图片预览里的「转发」：把图片下载到缓存后按图片消息发送到目标会话。 */
+    fun forwardImage(imageUrl: String, fileName: String, targetConversationID: String) {
+        if (imageUrl.isBlank()) {
+            _state.update { it.copy(error = "图片地址不可用，无法转发") }
+            return
+        }
+        viewModelScope.launch {
+            val local = runCatching { downloadToCache(imageUrl, fileName) }.getOrNull()
+            if (local == null) {
+                _state.update { it.copy(error = "图片下载失败，无法转发") }
+                return@launch
+            }
+            runCatching { messageRepo.sendImage(targetConversationID, android.net.Uri.fromFile(java.io.File(local)), fileName) }
+                .onSuccess {
+                    runCatching { conversationRepo.refresh() }
+                    _state.update { s -> s.copy(notice = "图片已转发") }
+                }
+                .onFailure { t -> _state.update { s -> s.copy(error = "转发失败：${sdk.mapError(t).message}") } }
+        }
+    }
+
+    private suspend fun downloadToCache(url: String, fileName: String): String? = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+        val resolved = com.aim.core.common.MediaUrl.resolve(url, _state.value.mediaBaseUrl)
+        if (resolved.isBlank()) return@withContext null
+        val dir = java.io.File(context.cacheDir, "forward").apply { mkdirs() }
+        val safe = fileName.ifBlank { "image_${System.currentTimeMillis()}.jpg" }
+            .replace(Regex("[^A-Za-z0-9._\\-\\u4e00-\\u9fff]"), "_")
+        val target = java.io.File(dir, safe)
+        runCatching {
+            val conn = java.net.URL(resolved).openConnection()
+            conn.connectTimeout = 15_000
+            conn.readTimeout = 20_000
+            conn.getInputStream().use { input -> target.outputStream().use { input.copyTo(it) } }
+        }.getOrNull() ?: return@withContext null
+        if (target.length() <= 0L) null else target.absolutePath
+    }
+
+    fun selectedDecodedTexts(): List<String> = _state.value.messages
+        .filter { (it.clientMsgID.ifBlank { it.serverMsgID }) in _state.value.selectedIDs }
+        .mapNotNull { decodedTextOf(it) }
+
+    private fun decodedTextOf(msg: ChatMessage): String? = when (val body = MessageContent.decode(msg)) {
+        is MessageBody.Text -> body.text
+        is MessageBody.Quote -> body.text
+        is MessageBody.Location -> body.description
+        is MessageBody.Card -> "[名片] ${body.nickname}"
+        is MessageBody.File -> "[文件] ${body.name}"
+        else -> null
+    }
+
+    // ---- 聊天背景（微信：聊天页 → 设置聊天背景） ----
+
+    fun setChatBackground(index: Int) {
+        val uid = me
+        viewModelScope.launch {
+            runCatching { if (uid.isNotBlank()) settings.setChatBackground(uid, conversationID, index) }
+        }
+    }
+
+    fun toggleMuted() {        val target = !_state.value.muted
         _state.value = _state.value.copy(muted = target, error = null)
         viewModelScope.launch {
             runCatching { conversationRepo.setMuted(conversationID, target) }
@@ -1047,5 +1338,8 @@ class ChatViewModel @Inject constructor(
         const val LOCAL_PREFIX = "local_"
         const val MIN_VOICE_MS = 1000L
         const val MAX_VOICE_MS = 60_000L
+
+        /** 服务端 constant.GroupStatusDismissed：群已解散 */
+        const val GROUP_STATUS_DISMISSED = 2
     }
 }

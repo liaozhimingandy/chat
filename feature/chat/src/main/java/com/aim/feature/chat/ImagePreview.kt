@@ -1,21 +1,27 @@
 package com.aim.feature.chat
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.ChatBubbleOutline
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.Forward
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -33,6 +39,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
@@ -52,9 +59,15 @@ import com.aim.core.model.MessageBody
 /**
  * Full-screen image viewer: pinch to zoom, drag to pan, double-tap to zoom/reset, switch to the
  * original image, with loading placeholder and retry on failure.
- */
-@Composable
-fun ImagePreviewDialog(body: MessageBody.Image, mediaBaseUrl: String, onDismiss: () -> Unit) {
+ */@Composable
+fun ImagePreviewDialog(
+    body: MessageBody.Image,
+    mediaBaseUrl: String,
+    onDismiss: () -> Unit,
+    onSave: (() -> Unit)? = null,
+    onForward: (() -> Unit)? = null,
+    onLocate: (() -> Unit)? = null,
+) {
     val local = body.localUri.trim()
     val previewUrl = MediaUrl.resolve(body.thumbUrl, mediaBaseUrl).ifBlank { MediaUrl.resolve(body.url, mediaBaseUrl) }
     val originalUrl = MediaUrl.resolve(body.url, mediaBaseUrl).ifBlank { previewUrl }
@@ -192,8 +205,45 @@ fun ImagePreviewDialog(body: MessageBody.Image, mediaBaseUrl: String, onDismiss:
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .navigationBarsPadding()
-                    .padding(bottom = 18.dp),
+                    .padding(bottom = if (onSave != null || onForward != null || onLocate != null) 78.dp else 18.dp),
             )
+
+            // 微信式底部操作条：保存到相册 / 转发 / 定位到聊天
+            if (onSave != null || onForward != null || onLocate != null) {
+                Row(
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                        .navigationBarsPadding()
+                        .padding(bottom = 14.dp),
+                    horizontalArrangement = Arrangement.SpaceEvenly,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    onSave?.let { PreviewAction(Icons.Rounded.Download, "保存", it) }
+                    onForward?.let { PreviewAction(Icons.Rounded.Forward, "转发", it) }
+                    onLocate?.let { PreviewAction(Icons.Rounded.ChatBubbleOutline, "定位到聊天", it) }
+                }
+            }
         }
+    }
+}
+
+/** 底部操作条按钮：图标 + 文案，深色背景上使用白色前景。 */
+@Composable
+private fun PreviewAction(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    label: String,
+    onClick: () -> Unit,
+) {
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        modifier = Modifier
+            .clip(androidx.compose.foundation.shape.RoundedCornerShape(10.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 16.dp, vertical = 6.dp),
+    ) {
+        Icon(icon, contentDescription = label, tint = Color.White, modifier = Modifier.size(22.dp))
+        Spacer(Modifier.height(4.dp))
+        Text(label, color = Color.White, style = MaterialTheme.typography.labelMedium)
     }
 }

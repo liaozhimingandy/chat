@@ -27,6 +27,7 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -513,7 +514,9 @@ private fun GroupVoiceStage(active: ActiveCallUi, modifier: Modifier = Modifier)
             horizontalArrangement = Arrangement.spacedBy(spacing),
             verticalArrangement = Arrangement.spacedBy(spacing),
         ) {
-            items(participants, key = { it.userID + "_" + it.deviceID + "_" + it.identity }) { p ->
+            // key 里带下标：服务端偶尔会下发 userID/deviceID/identity 都为空的占位参与者，
+            // 只用字段拼接会得到重复的 "__" 并让 LazyVerticalGrid 崩溃。
+            itemsIndexed(participants, key = { index, p -> "$index|${p.userID}|${p.deviceID}|${p.identity}" }) { _, p ->
                 val speaking = p.isSpeaking(active)
                 SurfaceCard(
                     p = p,
@@ -564,7 +567,7 @@ private fun GroupVideoStage(active: ActiveCallUi, modifier: Modifier = Modifier)
             horizontalArrangement = Arrangement.spacedBy(spacing),
             verticalArrangement = Arrangement.spacedBy(spacing),
         ) {
-            items(participants, key = { it.userID + "_" + it.deviceID + "_" + it.identity }) { p ->
+            itemsIndexed(participants, key = { index, p -> "$index|${p.userID}|${p.deviceID}|${p.identity}" }) { _, p ->
                 val track = trackFor(active, p)
                 SurfaceCard(
                     p = p,

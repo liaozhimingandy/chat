@@ -71,6 +71,7 @@ fun ScanScreen(
     onBack: () -> Unit,
     onOpenUser: (String) -> Unit,
     onOpenGroup: (String) -> Unit,
+    onLoginTicket: (String) -> Unit = {},
 ) {
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
@@ -146,16 +147,36 @@ fun ScanScreen(
             )
         }
         if (granted) {
-            Text(
-                "将二维码放入框内，即可自动扫描",
-                color = Color.White.copy(alpha = 0.85f),
-                style = MaterialTheme.typography.bodyMedium,
-                modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 56.dp),
-            )
+            // 提示文案压在实时预览上：加深色半透明底，避免浅色画面（白墙等）里白字看不见
+            Box(
+                Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(bottom = 52.dp, start = 32.dp, end = 32.dp)
+                    .clip(RoundedCornerShape(999.dp))
+                    .background(Color.Black.copy(alpha = 0.35f))
+                    .padding(horizontal = 16.dp, vertical = 8.dp),
+            ) {
+                Text(
+                    "将二维码放入框内，即可自动扫描",
+                    color = Color.White,
+                    style = MaterialTheme.typography.bodyMedium,
+                    textAlign = TextAlign.Center,
+                )
+            }
         }
     }
 
-    result?.let { text ->
+    // 网页/桌面端登录二维码：aim://login?ticket=...。这类二维码不是好友/群码，
+    // 必须交给服务端校验后再由用户确认，所以先跳转到确认页，不在这里展示内容。
+    val loginTicket = remember(result) { result?.let { com.aim.core.common.LoginTicket.parse(it) } }
+    LaunchedEffect(loginTicket) {
+        if (!loginTicket.isNullOrBlank()) {
+            result = null
+            onLoginTicket(loginTicket)
+        }
+    }
+
+    result?.takeIf { loginTicket.isNullOrBlank() }?.let { text ->
         val parsed = remember(text) { QrProtocol.parse(text) }
         AlertDialog(
             onDismissRequest = { result = null },
@@ -306,7 +327,28 @@ private fun QrCameraPreview(
                     }
 
                     override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
-                        runCatching { camera?.startPreview() }
+                        // 预览必须铺满整个取景区域：按控件宽高比挑最接近的预览尺寸，
+                        // 再用 setFixedSize 让 SurfaceView 缓冲铺满，否则右侧会漏出白底，
+                        // 白字提示与扫码框在白底上完全看不见。
+                        val cam = camera
+                        if (cam != null && width > 0 && height > 0) {
+                            runCatching {
+                                val params = cam.parameters
+                                // 竖屏下 setDisplayOrientation(90)，缓冲的高宽对应屏幕的宽高
+                                val target = height.toFloat() / width
+                                val best = params.supportedPreviewSizes
+                                    ?.filter { it.width > 0 }
+                                    ?.minByOrNull { kotlin.math.abs(it.height.toFloat() / it.width - target) }
+                                if (best != null) {
+                                    previewWidth = best.width
+                                    previewHeight = best.height
+                                    params.setPreviewSize(best.width, best.height)
+                                    cam.parameters = params
+                                    holder.setFixedSize(best.width, best.height)
+                                }
+                            }
+                        }
+                        runCatching { cam?.startPreview() }
                     }
 
                     override fun surfaceDestroyed(holder: SurfaceHolder) {

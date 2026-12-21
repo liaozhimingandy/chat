@@ -43,6 +43,33 @@ class SettingsStore @Inject constructor(
     val dndEnabled: Flow<Boolean> = store.data.map { it[KEY_DND] ?: false }
     val messageSoundEnabled: Flow<Boolean> = store.data.map { it[KEY_MESSAGE_SOUND] ?: true }
     val notificationPreviewEnabled: Flow<Boolean> = store.data.map { it[KEY_NOTIFY_PREVIEW] ?: true }
+    /** 新消息通知是否振动（微信「设置 → 消息通知 → 振动」） */
+    val vibrationEnabled: Flow<Boolean> = store.data.map { it[KEY_VIBRATION] ?: true }
+    /** 关怀模式：字重与字号整体放大，便于长辈阅读 */
+    val careMode: Flow<Boolean> = store.data.map { it[KEY_CARE_MODE] ?: false }
+    /** 听筒模式：语音消息默认贴耳播放（关闭后走扬声器） */
+    val earpieceMode: Flow<Boolean> = store.data.map { it[KEY_EARPIECE] ?: true }
+    /** 全局默认聊天背景：0 = 跟随主题，其余为预设索引（单会话设置优先） */
+    val defaultChatBackground: Flow<Int> = store.data.map { p ->
+        (p[KEY_DEFAULT_CHAT_BG]?.toIntOrNull() ?: 0).coerceIn(0, 5)
+    }
+    /**
+     * 是否允许内置浏览器打开明文 HTTP 网站。
+     *
+     * 默认关闭（和过去「全局禁明文」一致）；开启后每一次打开 http 页面仍会先弹风险提示，
+     * 由用户自己决定是否继续，见 `BrowserActivity` 的明文闸门。
+     */
+    val allowCleartextHttp: Flow<Boolean> = store.data.map { it[KEY_ALLOW_CLEARTEXT_HTTP] ?: false }
+
+    suspend fun setAllowCleartextHttp(enabled: Boolean) {
+        store.edit { it[KEY_ALLOW_CLEARTEXT_HTTP] = enabled }
+    }
+    suspend fun setVibrationEnabled(enabled: Boolean) { store.edit { it[KEY_VIBRATION] = enabled } }
+    suspend fun setCareMode(enabled: Boolean) { store.edit { it[KEY_CARE_MODE] = enabled } }
+    suspend fun setEarpieceMode(enabled: Boolean) { store.edit { it[KEY_EARPIECE] = enabled } }
+    suspend fun setDefaultChatBackground(index: Int) {
+        store.edit { it[KEY_DEFAULT_CHAT_BG] = index.coerceIn(0, 5).toString() }
+    }
 
     val discoveryOrder: Flow<List<String>> = store.data.map { p ->
         val saved = p[KEY_DISCOVERY_ORDER]?.split(",")?.filter { it.isNotBlank() }.orEmpty()
@@ -57,6 +84,94 @@ class SettingsStore @Inject constructor(
     suspend fun setDiscoveryHidden(hidden: Set<String>) { store.edit { it[KEY_DISCOVERY_HIDDEN] = hidden.joinToString(",") } }
 
     suspend fun serverConfigOnce(): ServerConfig = serverConfig.first()
+
+    /** 全局字号缩放（微信「通用 → 字体大小」），1.0 = 标准 */
+    val fontScale: Flow<Float> = store.data.map { p ->
+        (p[KEY_FONT_SCALE]?.toFloatOrNull() ?: 1f).coerceIn(0.85f, 1.3f)
+    }
+
+    suspend fun setFontScale(value: Float) {
+        store.edit { it[KEY_FONT_SCALE] = value.coerceIn(0.85f, 1.3f).toString() }
+    }
+
+    /** 本机已删除的会话（微信「删除该聊天」：列表里不再出现，新消息进来才回来） */
+    suspend fun hiddenConversations(userID: String): Set<String> =
+        (store.data.map { it[hiddenKey(userID)].orEmpty() }.first())
+            .split(",").filter { it.isNotBlank() }.toSet()
+
+    suspend fun setHiddenConversations(userID: String, ids: Set<String>) {
+        store.edit { it[hiddenKey(userID)] = ids.joinToString(",") }
+    }
+
+    /** 手动「标为未读」的会话，保持红点直到打开会话 */
+    suspend fun manualUnreadConversations(userID: String): Set<String> =
+        (store.data.map { it[unreadKey(userID)].orEmpty() }.first())
+            .split(",").filter { it.isNotBlank() }.toSet()
+
+    suspend fun setManualUnreadConversations(userID: String, ids: Set<String>) {
+        store.edit { it[unreadKey(userID)] = ids.joinToString(",") }
+    }
+
+    /**
+     * 定时免打扰：conversationID -> 到期时间戳（毫秒）。
+     * 0 表示「永久免打扰」，不需要本机计时；到期的会话在刷新会话列表时自动恢复通知。
+     */
+    suspend fun mutedUntil(userID: String): Map<String, Long> {
+        val raw = store.data.map { it[muteKey(userID)].orEmpty() }.first()
+        if (raw.isBlank()) return emptyMap()
+        return runCatching {
+            raw.split(",").mapNotNull { entry ->
+                val parts = entry.split(":")
+                val id = parts.getOrNull(0).orEmpty().trim()
+                val until = parts.getOrNull(1)?.trim()?.toLongOrNull() ?: 0L
+                if (id.isBlank()) null else id to until
+            }.toMap()
+        }.getOrDefault(emptyMap())
+    }
+
+    suspend fun setMutedUntil(userID: String, mapping: Map<String, Long>) {
+        val raw = mapping.entries.joinToString(",") { "${it.key}:${it.value}" }
+        store.edit { it[muteKey(userID)] = raw }
+    }
+
+    /** 聊天背景预设索引（0 = 跟随主题），按会话记忆 */
+    fun chatBackground(userID: String, conversationID: String): Flow<Int> = store.data.map { p ->
+        p[chatBackgroundKey(userID, conversationID)]?.toIntOrNull() ?: 0
+    }
+
+    suspend fun setChatBackground(userID: String, conversationID: String, index: Int) {
+        if (userID.isBlank() || conversationID.isBlank()) return
+        store.edit { it[chatBackgroundKey(userID, conversationID)] = index.toString() }
+    }
+
+    /**
+     * 已解散 / 被移出但仍需保留会话入口的群：groupID -> 最后已知群名 + 原因。
+     * 自己主动退群不走这里（退群会删除会话与历史）。
+     */
+    suspend fun retainedGroups(userID: String): Map<String, com.aim.core.model.RetainedGroup> {
+        val raw = store.data.map { it[retainedKey(userID)].orEmpty() }.first()
+        if (raw.isBlank()) return emptyMap()
+        return runCatching {
+            val arr = JSONArray(raw)
+            buildMap {
+                for (i in 0 until arr.length()) {
+                    val o = arr.optJSONObject(i) ?: continue
+                    val id = o.optString("id").trim()
+                    if (id.isNotBlank()) {
+                        put(id, com.aim.core.model.RetainedGroup(o.optString("name"), o.optBoolean("kicked", false)))
+                    }
+                }
+            }
+        }.getOrDefault(emptyMap())
+    }
+
+    suspend fun setRetainedGroups(userID: String, groups: Map<String, com.aim.core.model.RetainedGroup>) {
+        val arr = JSONArray()
+        groups.forEach { (id, group) ->
+            arr.put(JSONObject().put("id", id).put("name", group.name).put("kicked", group.kicked))
+        }
+        store.edit { it[retainedKey(userID)] = arr.toString() }
+    }
 
     suspend fun updateServerConfig(config: ServerConfig) {
         store.edit {
@@ -192,6 +307,12 @@ class SettingsStore @Inject constructor(
     private fun callKey(userID: String) = stringPreferencesKey("calls_${hash(userID)}")
     private fun outboxKey(userID: String, conversationID: String) =
         stringPreferencesKey("outbox_${hash(userID)}_${hash(conversationID)}")
+    private fun retainedKey(userID: String) = stringPreferencesKey("dissolved_groups_${hash(userID)}")
+    private fun hiddenKey(userID: String) = stringPreferencesKey("hidden_conversations_${hash(userID)}")
+    private fun unreadKey(userID: String) = stringPreferencesKey("manual_unread_${hash(userID)}")
+    private fun muteKey(userID: String) = stringPreferencesKey("muted_until_${hash(userID)}")
+    private fun chatBackgroundKey(userID: String, conversationID: String) =
+        stringPreferencesKey("chat_bg_${hash(userID)}_${hash(conversationID)}")
 
     companion object {
         val DEFAULT_API: String = if (BuildConfig.DEBUG) "http://192.168.0.105:10002" else "https://api-im.alsoapp.com"
@@ -205,8 +326,14 @@ class SettingsStore @Inject constructor(
         private val KEY_DND = booleanPreferencesKey("dnd_enabled")
         private val KEY_MESSAGE_SOUND = booleanPreferencesKey("message_sound_enabled")
         private val KEY_NOTIFY_PREVIEW = booleanPreferencesKey("notification_preview_enabled")
+    private val KEY_VIBRATION = booleanPreferencesKey("notification_vibration_enabled")
+    private val KEY_CARE_MODE = booleanPreferencesKey("care_mode_enabled")
+    private val KEY_EARPIECE = booleanPreferencesKey("earpiece_mode_enabled")
+    private val KEY_DEFAULT_CHAT_BG = stringPreferencesKey("default_chat_background")
+        private val KEY_ALLOW_CLEARTEXT_HTTP = booleanPreferencesKey("browser_allow_cleartext_http")
         private val KEY_DISCOVERY_ORDER = stringPreferencesKey("discovery_order")
         private val KEY_DISCOVERY_HIDDEN = stringPreferencesKey("discovery_hidden")
+        private val KEY_FONT_SCALE = stringPreferencesKey("font_scale")
         val DEFAULT_DISCOVERY_ORDER = listOf("calls", "miniapps", "moments", "circles", "services", "explore")
     }
 }

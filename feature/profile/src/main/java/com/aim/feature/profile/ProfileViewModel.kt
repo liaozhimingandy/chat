@@ -32,6 +32,9 @@ data class ProfileUiState(
     val dndEnabled: Boolean = false,
     val messageSoundEnabled: Boolean = true,
     val notificationPreviewEnabled: Boolean = true,
+    val vibrationEnabled: Boolean = true,
+    /** 内置浏览器是否允许打开明文 HTTP 站点（默认关闭） */
+    val allowCleartextHttp: Boolean = false,
     val sdkVersion: String = "…",
     val connection: SdkConnectionState = SdkConnectionState.CLOSED,
     val notice: String? = null,
@@ -48,6 +51,8 @@ private data class SettingsSnapshot(
     val dnd: Boolean = false,
     val sound: Boolean = true,
     val preview: Boolean = true,
+    val vibration: Boolean = true,
+    val allowCleartext: Boolean = false,
 )
 
 @HiltViewModel
@@ -66,12 +71,15 @@ class ProfileViewModel @Inject constructor(
     private val accounts = MutableStateFlow<List<AppSession>>(emptyList())
 
     private val settingsFlow = combine(
-        combine(settings.serverConfig, settings.themeMode, settings.notificationsEnabled, settings.dndEnabled) { config, theme, notify, dnd ->
-            SettingsSnapshot(config, theme, notify, dnd)
+        combine(
+            settings.serverConfig, settings.themeMode, settings.notificationsEnabled,
+            settings.dndEnabled, settings.allowCleartextHttp,
+        ) { config, theme, notify, dnd, allowCleartext ->
+            SettingsSnapshot(config, theme, notify, dnd, allowCleartext = allowCleartext)
         },
-        settings.messageSoundEnabled, settings.notificationPreviewEnabled,
-    ) { base, sound, preview ->
-        base.copy(sound = sound, preview = preview)
+        settings.messageSoundEnabled, settings.notificationPreviewEnabled, settings.vibrationEnabled,
+    ) { base, sound, preview, vibration ->
+        base.copy(sound = sound, preview = preview, vibration = vibration)
     }
 
     private val core = combine(auth.state, settingsFlow, sdkVersion, sdk.connectionState) { session, snap, ver, conn ->
@@ -83,6 +91,8 @@ class ProfileViewModel @Inject constructor(
             session = c.first, accounts = accs, serverConfig = c.second.config, themeMode = c.second.theme,
             notificationsEnabled = c.second.notify, dndEnabled = c.second.dnd,
             messageSoundEnabled = c.second.sound, notificationPreviewEnabled = c.second.preview,
+            vibrationEnabled = c.second.vibration,
+            allowCleartextHttp = c.second.allowCleartext,
             sdkVersion = c.third.first, connection = c.third.second, notice = n, error = e, busy = b,
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), ProfileUiState())
@@ -130,6 +140,12 @@ class ProfileViewModel @Inject constructor(
     fun setDnd(enabled: Boolean) { viewModelScope.launch { settings.setDndEnabled(enabled) } }
     fun setMessageSound(enabled: Boolean) { viewModelScope.launch { settings.setMessageSoundEnabled(enabled) } }
     fun setNotificationPreview(enabled: Boolean) { viewModelScope.launch { settings.setNotificationPreviewEnabled(enabled) } }
+    fun setVibration(enabled: Boolean) { viewModelScope.launch { settings.setVibrationEnabled(enabled) } }
+
+    /** 内置浏览器「允许打开明文 HTTP」总开关（默认关闭）。 */
+    fun setAllowCleartextHttp(enabled: Boolean) {
+        viewModelScope.launch { settings.setAllowCleartextHttp(enabled) }
+    }
     fun updateToken(token: String) = runOp("访问令牌已更新") { auth.updateToken(token) }
     fun switchAccount(userID: String) = runOp("已切换账号") { auth.switchAccount(userID) }
     fun logout() {

@@ -31,6 +31,7 @@ sealed interface OutgoingPayload {
     data class Video(val uri: Uri, val name: String) : OutgoingPayload
     data class FileAttachment(val uri: Uri, val name: String) : OutgoingPayload
     data class Location(val description: String, val longitude: Double, val latitude: Double) : OutgoingPayload
+    data class Card(val userID: String, val nickname: String, val faceURL: String) : OutgoingPayload
     data class Voice(val file: File, val duration: Long) : OutgoingPayload
 }
 
@@ -162,6 +163,7 @@ class ChatOutboxDispatcher @Inject constructor(
             is OutgoingPayload.Video -> messageRepo.sendVideo(conversationID, payload.uri, payload.name, onProgress)
             is OutgoingPayload.FileAttachment -> messageRepo.sendFile(conversationID, payload.uri, payload.name, onProgress)
             is OutgoingPayload.Location -> messageRepo.sendLocation(conversationID, payload.description, payload.longitude, payload.latitude)
+            is OutgoingPayload.Card -> messageRepo.sendCard(conversationID, payload.userID, payload.nickname, payload.faceURL)
             is OutgoingPayload.Voice -> messageRepo.sendVoice(conversationID, payload.file, payload.duration, onProgress)
         }
     }
@@ -204,12 +206,14 @@ class ChatOutboxDispatcher @Inject constructor(
             is OutgoingPayload.Video -> "video"
             is OutgoingPayload.FileAttachment -> "file"
             is OutgoingPayload.Location -> "location"
+            is OutgoingPayload.Card -> "card"
             is OutgoingPayload.Voice -> "voice"
         },
         text = when (this) {
             is OutgoingPayload.Text -> text
             is OutgoingPayload.Quote -> text
             is OutgoingPayload.Location -> description
+            is OutgoingPayload.Card -> nickname
             else -> ""
         },
         uri = when (this) {

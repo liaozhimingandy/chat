@@ -17,19 +17,46 @@ data class ChatSettingsUiState(
     val busy: Boolean = false,
     val notice: String? = null,
     val error: String? = null,
+    /** 全局默认聊天背景：0 = 跟随主题 */
+    val defaultBackground: Int = 0,
+    /** 听筒模式：语音消息贴耳播放 */
+    val earpieceMode: Boolean = true,
 )
 
 @HiltViewModel
 class ChatSettingsViewModel @Inject constructor(
     private val conversationRepo: ConversationRepository,
+    private val settings: com.aim.core.storage.SettingsStore,
 ) : ViewModel() {
     private val busy = MutableStateFlow(false)
     private val notice = MutableStateFlow<String?>(null)
     private val error = MutableStateFlow<String?>(null)
 
-    val state: StateFlow<ChatSettingsUiState> = combine(conversationRepo.state, busy, notice, error) { s, b, n, e ->
-        ChatSettingsUiState(conversationCount = s.items.size, busy = b, notice = n, error = e)
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), ChatSettingsUiState())
+    private data class Base(val count: Int, val busy: Boolean, val notice: String?, val error: String?)
+
+    private val base = combine(conversationRepo.state, busy, notice, error) { conv, b, n, e ->
+        Base(conv.items.size, b, n, e)
+    }
+
+    val state: StateFlow<ChatSettingsUiState> =
+        combine(base, settings.defaultChatBackground, settings.earpieceMode) { b, bg, earpiece ->
+            ChatSettingsUiState(
+                conversationCount = b.count,
+                busy = b.busy,
+                notice = b.notice,
+                error = b.error,
+                defaultBackground = bg,
+                earpieceMode = earpiece,
+            )
+        }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), ChatSettingsUiState())
+
+    fun setDefaultBackground(index: Int) {
+        viewModelScope.launch { runCatching { settings.setDefaultChatBackground(index) } }
+    }
+
+    fun setEarpieceMode(enabled: Boolean) {
+        viewModelScope.launch { runCatching { settings.setEarpieceMode(enabled) } }
+    }
 
     init {
         viewModelScope.launch { runCatching { conversationRepo.refresh() } }

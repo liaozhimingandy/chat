@@ -26,6 +26,7 @@ data class ConversationsUiState(
     val loading: Boolean = false,
     val refreshing: Boolean = false,
     val error: String? = null,
+    /** 会话列表：置顶优先，其余按最后消息时间倒序（系统通知/陌生人也在这里，不单独置顶） */
     val items: List<ConversationItem> = emptyList(),
     val friends: List<Friend> = emptyList(),
     val totalUnread: Int = 0,
@@ -50,10 +51,24 @@ class ConversationsViewModel @Inject constructor(
     val state: StateFlow<ConversationsUiState> = combine(
         repo.state, contactsRepo.state, sdk.connectionState, query, message,
     ) { s, contacts, conn, q, msg ->
-        val filtered = if (q.isBlank()) s.items else s.items.filter {
+        // 会话列表统一排序：置顶优先，其余按最后消息时间倒序；系统通知/陌生人不另开置顶入口
+        val sorted = s.items.sortedWith(
+            compareByDescending<ConversationItem> { it.isPinned }.thenByDescending { it.previewTime },
+        )
+        val filtered = if (q.isBlank()) sorted else sorted.filter {
             it.title.contains(q, ignoreCase = true) || it.preview.contains(q, ignoreCase = true)
         }
-        ConversationsUiState(s.loading, s.refreshing, s.error, filtered, contacts.friends, s.totalUnread, conn, q, msg)
+        ConversationsUiState(
+            loading = s.loading,
+            refreshing = s.refreshing,
+            error = s.error,
+            items = filtered,
+            friends = contacts.friends,
+            totalUnread = s.totalUnread,
+            connection = conn,
+            searchQuery = q,
+            message = msg,
+        )
     }.combine(groupAvatarRepo.avatars) { st, avatars -> st.copy(groupAvatars = avatars) }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), ConversationsUiState())
 
@@ -76,7 +91,18 @@ class ConversationsViewModel @Inject constructor(
     fun markRead(id: String) { viewModelScope.launch { runCatching { repo.markRead(id) }.onFailure { message.value = it.message } } }
     fun setPinned(id: String, pinned: Boolean) { viewModelScope.launch { runCatching { repo.setPinned(id, pinned) }.onFailure { message.value = it.message } } }
     fun setMuted(id: String, muted: Boolean) { viewModelScope.launch { runCatching { repo.setMuted(id, muted) }.onFailure { message.value = it.message } } }
+    /** 微信式定时免打扰：0 = 永久，其余为到期时间戳 */
+    fun muteFor(id: String, untilMillis: Long) {
+        viewModelScope.launch { runCatching { repo.muteConversationFor(id, untilMillis) }.onFailure { message.value = it.message } }
+    }
+    fun unmute(id: String) {
+        viewModelScope.launch { runCatching { repo.unmuteConversation(id) }.onFailure { message.value = it.message } }
+    }
     fun clearHistory(id: String) { viewModelScope.launch { runCatching { repo.clearHistory(id) }.onFailure { message.value = it.message } } }
+    fun markUnread(id: String) { viewModelScope.launch { runCatching { repo.markUnread(id) }.onFailure { message.value = it.message } } }
+    fun deleteChat(id: String) { viewModelScope.launch { runCatching { repo.deleteChat(id) }.onFailure { message.value = it.message } } }
+    /** 「不显示」：仅从列表移除会话，本机聊天记录保留；对方发来新消息时会话和历史都会回来 */
+    fun hideChat(id: String) { viewModelScope.launch { runCatching { repo.hideConversation(id) }.onFailure { message.value = it.message } } }
 
     fun directConversationID(peerID: String): String = ConversationIds.direct(repo.currentUserID(), peerID.trim())
 

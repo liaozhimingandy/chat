@@ -8,6 +8,7 @@ import com.aim.core.common.AimError
 import com.aim.core.model.CapabilityNotes
 import com.aim.core.model.ChatMessage
 import com.aim.core.model.ConversationIds
+import com.aim.core.model.ContentTypes
 import com.aim.core.model.MessageBody
 import com.aim.core.model.MessageContent
 import com.aim.core.model.MessagePage
@@ -37,6 +38,8 @@ import javax.inject.Singleton
 @Singleton
 class MessageRepository @Inject constructor(
     private val sdk: AimSdkManager,
+    private val localDb: SdkLocalDb,
+    private val vault: com.aim.core.storage.SessionVault,
     @ApplicationContext private val context: Context,
 ) {
     private val sendMutexes = ConcurrentHashMap<String, Mutex>()
@@ -59,18 +62,104 @@ class MessageRepository @Inject constructor(
         sdk.ensureClient().im.revokeMessage(conversationID, clientMsgID)
     }
 
+    /**
+     * 读取一页历史消息。
+     *
+     * 正常路径读 SDK 本地库（[AimSdkManager] 的 historyRaw 即本地读取）；当 SDK 还没登录
+     * （冷启动无网络）或本地库接口读取失败时，直接只读打开 SDK 自己的 `aim.db`
+     * 读同一张 `chat_logs_<conversationID>` 表，保证无网络也能看聊天记录。
+     * App 不另存一份聊天记录，数据只有 SDK 库这一份。
+     */
     suspend fun loadHistory(conversationID: String, startClientMsgID: String = "", count: Int = 30): MessagePage {
-        val raw = withContext(Dispatchers.IO) {
-            sdk.ensureClient().im.historyRaw(conversationID, startClientMsgID, count)
+        val uid = localUserID()
+        val raw = runCatching {
+            withContext(Dispatchers.IO) {
+                sdk.ensureClient().im.historyRaw(conversationID, startClientMsgID, count)
+            }
+        }.getOrElse { e ->
+            val cached = withContext(Dispatchers.IO) {
+                localDb.history(uid, conversationID, startClientMsgID, count)
+            }
+            if (cached.first.isEmpty()) throw e
+            return decodeRawPage(cached.first, end = cached.second)
         }
         val arr = raw.optJSONArray("messageList")
         val rawLength = arr?.length() ?: 0
-        val messages = if (arr == null) emptyList() else (0 until arr.length())
-            .mapNotNull { i -> arr.optJSONObject(i)?.let(MessageContent::decodeRawJson) }
+        val raws = if (arr == null) emptyList() else (0 until arr.length()).mapNotNull { arr.optJSONObject(it)?.toString() }
+        val page = decodeRawPage(raws, end = raw.optBoolean("isEnd", rawLength < count))
+        return page.copy(isEnd = page.isEnd || rawLength < count || page.messages.size < count)
+    }
+
+    /** 本机数据归属账号：未登录（冷启动断网）时回落到会话库里最后在主页运行的账号。 */
+    private fun localUserID(): String {
+        val current = sdk.currentUserID()
+        if (current.isNotBlank()) return current
+        return runCatching { vault.defaultSession()?.userID.orEmpty() }.getOrDefault("")
+    }
+
+    /** 把一批原始消息 JSON 解成本地可分页的消息页（在线与离线共用同一条解码路径）。 */
+    private fun decodeRawPage(raws: List<String>, end: Boolean): MessagePage {
+        val messages = raws.mapNotNull { s -> runCatching { MessageContent.decodeRawJson(JSONObject(s)) }.getOrNull() }
             .sortedBy { it.sendTime }
         val nextCursor = messages.firstOrNull()?.clientMsgID.orEmpty()
-        val isEnd = raw.optBoolean("isEnd", rawLength < count) || rawLength < count || nextCursor.isBlank()
-        return MessagePage(messages, isEnd, nextCursor)
+        return MessagePage(messages, end || nextCursor.isBlank(), nextCursor)
+    }
+
+    /**
+     * 聊天内「查找聊天记录」：按关键词在本地已同步的历史消息里检索。
+     *
+     * SDK 的 SearchLocalMessages 为 callback 式 legacy API（AAR 未透传回调），因此这里改为
+     * 分页拉取历史消息（上限 [maxScan] 条）后本地过滤，避免伪造「服务端全文搜索」能力。
+     */
+    suspend fun searchHistory(
+        conversationID: String,
+        query: String,
+        filter: HistoryFilter = HistoryFilter.ALL,
+        maxScan: Int = 300,
+    ): List<ChatMessage> = withContext(Dispatchers.IO) {
+        if (conversationID.isBlank()) return@withContext emptyList()
+        val keyword = query.trim()
+        val collected = mutableListOf<ChatMessage>()
+        var cursor = ""
+        var scanned = 0
+        while (scanned < maxScan) {
+            val page = loadHistory(conversationID, cursor, 50)
+            if (page.messages.isEmpty()) break
+            collected += page.messages
+            scanned += page.messages.size
+            cursor = page.nextCursor
+            if (page.isEnd || cursor.isBlank()) break
+        }
+        val seen = HashSet<String>()
+        collected.asReversed().asSequence()
+            .filter { seen.add(it.clientMsgID.ifBlank { it.serverMsgID }) }
+            .filter { matchesFilter(it, filter) }
+            .filter { keyword.isBlank() || it.searchableText().contains(keyword, ignoreCase = true) }
+            .take(200)
+            .toList()
+    }
+
+    private fun matchesFilter(msg: ChatMessage, filter: HistoryFilter): Boolean = when (filter) {
+        HistoryFilter.ALL -> true
+        HistoryFilter.MEDIA -> msg.contentType == ContentTypes.PICTURE || msg.contentType == ContentTypes.VIDEO
+        HistoryFilter.FILE -> msg.contentType == ContentTypes.FILE
+        HistoryFilter.LINK -> msg.searchableText().let { it.contains("http://", true) || it.contains("https://", true) }
+    }
+
+    private fun ChatMessage.searchableText(): String = when (val body = MessageContent.decode(this)) {
+        is MessageBody.Text -> body.text
+        is MessageBody.Quote -> body.text
+        is MessageBody.Image -> body.name
+        is MessageBody.Video -> body.name
+        is MessageBody.File -> body.name
+        is MessageBody.Voice -> "语音"
+        is MessageBody.Location -> body.description
+        is MessageBody.Card -> body.nickname
+        is MessageBody.Merge -> body.title
+        is MessageBody.Sticker -> "表情"
+        is MessageBody.CallRecord -> if (body.video) "视频通话" else "语音通话"
+        is MessageBody.Notice -> body.label
+        is MessageBody.Unsupported -> body.text
     }
 
     /**
@@ -270,6 +359,18 @@ class MessageRepository @Inject constructor(
         return sendDraft(conversationID, draft)
     }
 
+    /** 个人名片：服务端 msgcontent 识别 {"type":"card"} 并映射为 card 元素。 */
+    suspend fun sendCard(conversationID: String, userID: String, nickname: String, faceURL: String): ChatMessage {
+        val uid = userID.trim()
+        if (uid.isEmpty()) throw AimError(1001, "名片用户不存在")
+        val draft = JSONObject()
+            .put("type", "card")
+            .put("userID", uid)
+            .put("nickname", nickname.trim())
+            .put("faceURL", faceURL.trim())
+        return sendDraft(conversationID, draft)
+    }
+
     suspend fun sendVoice(
         conversationID: String,
         file: File,
@@ -353,4 +454,12 @@ class MessageRepository @Inject constructor(
         }
         return json
     }
+}
+
+/** 聊天记录查找分类，对齐微信「查找聊天记录」的分类筛选。 */
+enum class HistoryFilter(val label: String) {
+    ALL("全部"),
+    MEDIA("图片与视频"),
+    FILE("文件"),
+    LINK("链接"),
 }

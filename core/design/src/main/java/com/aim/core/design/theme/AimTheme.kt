@@ -6,12 +6,17 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.dynamicDarkColorScheme
 import androidx.compose.material3.dynamicLightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.Density
 
 @Composable
 fun AimTheme(
     darkTheme: Boolean = isSystemInDarkTheme(),
     dynamicColor: Boolean = false,
+    /** 全局字号缩放（微信「通用 → 字体大小」），1.0 = 标准 */
+    fontScale: Float = 1f,
     content: @Composable () -> Unit,
 ) {
     val context = LocalContext.current
@@ -34,10 +39,14 @@ fun AimTheme(
         darkTheme -> AimColor.DarkScheme
         else -> AimColor.LightScheme
     }
-    MaterialTheme(
-        colorScheme = colors,
-        typography = AimTypography.Default,
-        shapes = AimShapes.Material,
-        content = content,
-    )
+    val density = LocalDensity.current
+    val scaled = if (fontScale == 1f) density else Density(density.density, density.fontScale * fontScale)
+    CompositionLocalProvider(LocalDensity provides scaled) {
+        MaterialTheme(
+            colorScheme = colors,
+            typography = AimTypography.Default,
+            shapes = AimShapes.Material,
+            content = content,
+        )
+    }
 }
