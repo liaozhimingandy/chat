@@ -15,6 +15,7 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
 import org.json.JSONObject
 import java.io.IOException
+import java.util.UUID
 import java.util.concurrent.TimeUnit
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -134,7 +135,10 @@ class AimAuthApi @Inject constructor(
     private fun endpoint(apiUrl: String, path: String): String = apiUrl.trimEnd('/') + path
 
     private fun request(url: String, method: String, body: JSONObject?, bearer: String?): JSONObject {
-        val builder = Request.Builder().url(url)
+        // AIM Server 的全局中间件要求每个 POST 都带 operationID 头，缺失时统一返回
+        // 1001 ArgsError（客户端表现为「参数错误」）。这里对每个请求生成唯一值，
+        // 与 SDK Core 内部 REST 层的行为保持一致。
+        val builder = Request.Builder().url(url).header("operationID", UUID.randomUUID().toString())
         if (bearer != null) builder.header("Authorization", "Bearer $bearer")
         if (method == "GET") {
             builder.get()
@@ -150,7 +154,11 @@ class AimAuthApi @Inject constructor(
                 val env = runCatching { JSONObject(text) }.getOrElse { throw AimError(0, "认证服务返回非 JSON", "decode") }
                 val code = env.optInt("errCode", 0)
                 if (code != 0) {
-                    throw AimError(code, env.optString("errMsg").ifBlank { "认证失败 ($code)" })
+                    val msg = env.optString("errMsg").ifBlank { "认证失败 ($code)" }
+                    // 服务端 errDlt 带的是可直接定位问题的细节（例如缺哪个 header），
+                    // 不进 UI，但必须进日志，否则线上只看到「参数错误」无从排查。
+                    android.util.Log.w("AimAuthApi", "auth failed url=$url code=$code errMsg=$msg errDlt=${env.optString("errDlt")}")
+                    throw AimError(code, msg)
                 }
                 return env.optJSONObject("data") ?: JSONObject()
             }
