@@ -42,6 +42,10 @@ data class AimDevice(
     val lastActiveAt: String,
     val status: String,
     val isCurrent: Boolean,
+    val lastLoginAt: String = "",
+    val firstLoginAt: String = "",
+    val osVersion: String = "",
+    val appVersion: String = "",
 ) {
     val typeLabel: String
         get() = when (deviceType) {
@@ -122,6 +126,8 @@ data class ConversationItem(
     val dissolved: Boolean = false,
     // 手动「标为未读」：无新消息时也保持一个红点
     val manualUnread: Boolean = false,
+    // 系统通知会话（账号登录记录等）：在消息列表按普通会话参与时间排序
+    val isSystem: Boolean = false,
 )
 
 data class Friend(

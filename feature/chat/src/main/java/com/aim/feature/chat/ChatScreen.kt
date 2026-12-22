@@ -227,27 +227,8 @@ fun ChatScreen(
     val filePicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
         viewModel.onMediaPicked(uri, uri?.lastPathSegment?.substringAfterLast('/') ?: "文件", "file")
     }
-    var cameraUri by remember { mutableStateOf<Uri?>(null) }
-    val cameraLauncher = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { ok ->
-        val uri = cameraUri
-        cameraUri = null
-        if (ok && uri != null) {
-            viewModel.onMediaPicked(uri, "照片_${System.currentTimeMillis()}.jpg", "image")
-        }
-    }
-    val launchCamera: () -> Unit = {
-        val dir = File(context.cacheDir, "camera").apply { mkdirs() }
-        val target = File(dir, "cam_${System.currentTimeMillis()}.jpg")
-        val uri = runCatching {
-            FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", target)
-        }.getOrNull()
-        if (uri == null) {
-            viewModel.showNotice("无法创建照片文件，请检查应用存储权限")
-        } else {
-            cameraUri = uri
-            cameraLauncher.launch(uri)
-        }
-    }
+    // 微信式拍摄页：拍照 + 长按录像（替代系统相机，系统相机无法在同一个快门里长按录像）
+    var showCapture by remember { mutableStateOf(false) }
 
     val rows = remember(s.messages, s.unreadDividerIndex) {
         buildList<ChatRow> {
@@ -780,7 +761,7 @@ fun ChatScreen(
                         },
                         onTakePhoto = {
                             viewModel.toggleAttachmentMenu()
-                            launchCamera()
+                            showCapture = true
                         },
                         onPickVideo = {
                             viewModel.toggleAttachmentMenu()
@@ -848,6 +829,18 @@ fun ChatScreen(
                     }
                 }
             }
+        }
+
+        if (showCapture) {
+            CaptureScreen(
+                onDismiss = { showCapture = false },
+                onCaptured = { uri, kind ->
+                    showCapture = false
+                    val ext = if (kind == "video") "mp4" else "jpg"
+                    val prefix = if (kind == "video") "录像" else "照片"
+                    viewModel.onMediaPicked(uri, "${prefix}_${System.currentTimeMillis()}.$ext", kind)
+                },
+            )
         }
     }
 

@@ -38,6 +38,7 @@ import androidx.compose.material.icons.rounded.PersonAdd
 import androidx.compose.material.icons.rounded.PushPin
 import androidx.compose.material.icons.rounded.QrCodeScanner
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Devices
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Checkbox
@@ -50,6 +51,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -63,6 +65,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.aim.core.common.AimFormat
 import com.aim.core.common.NetworkStatus
 import com.aim.core.design.components.AimAvatar
@@ -79,6 +84,7 @@ import com.aim.core.design.components.AimPullToRefresh
 import com.aim.core.design.components.AimTextField
 import com.aim.core.design.theme.AimColor
 import com.aim.core.design.theme.AimShapes
+import com.aim.core.model.AimDevice
 import com.aim.core.model.ConversationItem
 import com.aim.core.model.Friend
 import com.aim.core.sdk.SdkConnectionState
@@ -90,12 +96,24 @@ fun ConversationsScreen(
     onOpenSearch: () -> Unit,
     onOpenScan: () -> Unit = {},
     onAddFriend: () -> Unit = {},
+    onOpenSystemNotices: () -> Unit = {},
     /** 再次点击「消息」tab 时自增，用于回到列表顶部（微信交互） */
     scrollTopSignal: Int = 0,
     viewModel: ConversationsViewModel = hiltViewModel(),
 ) {
     val state by viewModel.state.collectAsState()
     val networkOnline by NetworkStatus.online.collectAsState()
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                // 从「系统通知/设备管理」返回消息页，或 Web 端刚登录后切回 App，都刷新设备横幅
+                viewModel.refreshDevices()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
     val listState = rememberLazyListState()
     var showPlusMenu by remember { mutableStateOf(false) }
     var showNewChat by remember { mutableStateOf(false) }
@@ -106,6 +124,7 @@ fun ConversationsScreen(
     var clearTarget by remember { mutableStateOf<ConversationItem?>(null) }
     var deleteTarget by remember { mutableStateOf<ConversationItem?>(null) }
     var hideTarget by remember { mutableStateOf<ConversationItem?>(null) }
+    var confirmRevokeWeb by remember { mutableStateOf<AimDevice?>(null) }
     var menuConvID by remember { mutableStateOf<String?>(null) }
     var muteTarget by remember { mutableStateOf<ConversationItem?>(null) }
     // 顶部筛选：全部 / 未读 / 群聊（搜索框右侧漏斗图标里的选项）
@@ -161,7 +180,24 @@ fun ConversationsScreen(
 
             // 断网横幅紧贴标题下方（微信消息页效果），网络恢复后自动收起
             if (!networkOnline) {
-                com.aim.core.design.components.AimNetworkBanner("当前网络不可用，请检查你的网络设置")
+                com.aim.core.design.components.AimNetworkBanner(
+                    if (state.loading && state.items.isNotEmpty()) "当前网络不可用，正在加载本地会话…"
+                    else "当前网络不可用，请检查你的网络设置",
+                )
+            } else if (state.loading && state.items.isNotEmpty()) {
+                // 有本地缓存时不再整页 loading，只显示顶部加载横幅，下面继续展示本地会话
+                AimInfoBanner("正在加载会话…", modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp))
+            }
+            // Web/桌面端登录横幅（微信消息页「Windows 微信已登录」效果）：可一键退出该端
+            state.activeWebDevice?.let { web ->
+                val busy = state.revokingDeviceID == web.deviceID
+                AimInfoBanner(
+                    text = "Web 端已登录：${web.deviceName.ifBlank { web.deviceID }}",
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+                    tone = com.aim.core.design.components.AimBannerTone.INFO,
+                    actionLabel = if (busy) "退出中…" else "退出登录",
+                    onAction = { if (!busy) confirmRevokeWeb = web },
+                )
             }
 
             // 微信式通栏搜索条 + 右侧筛选入口：搜索进搜索页，漏斗图标选 全部/未读/群聊
@@ -303,8 +339,10 @@ fun ConversationsScreen(
                                 ConversationRow(
                                     item = item,
                                     groupAvatars = state.groupAvatars[item.peerID].orEmpty(),
-                                    onClick = { onOpenChat(item.conversationID) },
-                                    onLongClick = { menuConvID = item.conversationID },
+                                    onClick = {
+                                        if (item.isSystem) onOpenSystemNotices() else onOpenChat(item.conversationID)
+                                    },
+                                    onLongClick = { if (!item.isSystem) menuConvID = item.conversationID },
                                 )
                                 // 会话之间一条很淡的分隔线（从文字左边起，和微信列表观感接近），最后一条不画
                                 if (item.conversationID != visibleItems.lastOrNull()?.conversationID) {
@@ -490,6 +528,21 @@ fun ConversationsScreen(
             onDismiss = { hideTarget = null },
         )
     }
+
+    confirmRevokeWeb?.let { web ->
+        val name = web.deviceName.ifBlank { web.deviceID }
+        AimConfirmDialog(
+            title = "退出 Web 端登录",
+            message = "将退出「$name」的登录状态，该设备需要重新扫码后才能使用。",
+            confirmText = "退出登录",
+            danger = true,
+            onConfirm = {
+                confirmRevokeWeb = null
+                viewModel.revokeWebDevice(web.deviceID)
+            },
+            onDismiss = { confirmRevokeWeb = null },
+        )
+    }
 }
 
 @Composable
@@ -576,7 +629,19 @@ private fun ConversationRow(
     ) {
         // 群名可以留空（未设置），列表里运行时回退成「群聊」，不把人数写进名称
         val displayTitle = item.title.ifBlank { if (item.isGroup) "群聊" else "用户" }
-        if (item.isGroup) {
+        if (item.isSystem) {
+            Box(
+                Modifier.size(50.dp).clip(CircleShape).background(MaterialTheme.colorScheme.primaryContainer),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    Icons.Rounded.Devices,
+                    contentDescription = "系统通知",
+                    tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                    modifier = Modifier.size(26.dp),
+                )
+            }
+        } else if (item.isGroup) {
             // 群头像用成员前 4 人的头像拼图（微信式）；成员还没拉到就先显示「群聊」图标
             AimGroupAvatarGrid(members = groupAvatars, size = 50.dp)
         } else {

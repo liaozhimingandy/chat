@@ -1,8 +1,13 @@
 package com.alsoapp.im
 
 import android.Manifest
+import android.content.Context
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Matrix
 import android.hardware.Camera
+import android.net.Uri
 import android.os.Handler
 import android.os.HandlerThread
 import android.os.Looper
@@ -10,6 +15,7 @@ import android.os.SystemClock
 import android.view.SurfaceHolder
 import android.view.SurfaceView
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -26,6 +32,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.FlashOff
 import androidx.compose.material.icons.rounded.FlashOn
+import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -38,8 +45,12 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -58,7 +69,11 @@ import com.google.zxing.BinaryBitmap
 import com.google.zxing.DecodeHintType
 import com.google.zxing.MultiFormatReader
 import com.google.zxing.PlanarYUVLuminanceSource
+import com.google.zxing.RGBLuminanceSource
 import com.google.zxing.common.HybridBinarizer
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
@@ -84,10 +99,44 @@ fun ScanScreen(
     var result by remember { mutableStateOf<String?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
     var torch by remember { mutableStateOf(false) }
+    var galleryLoading by remember { mutableStateOf(false) }
+    // 扫到登录二维码后导航到确认页期间保持暂停，避免相机在转场瞬间重复解码把同一张票扫两次
+    var navigating by remember { mutableStateOf(false) }
     var torchControl by remember { mutableStateOf<((Boolean) -> Boolean)?>(null) }
+    val scope = rememberCoroutineScope()
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME && navigating) {
+                // 从登录确认页返回，恢复相机继续扫码
+                navigating = false
+                result = null
+                error = null
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
     val permissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { ok ->
         granted = ok
         if (!ok) error = "需要相机权限才能使用扫一扫"
+    }
+    val galleryPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
+        if (uri != null) {
+            galleryLoading = true
+            error = null
+            scope.launch {
+                val text = withContext(Dispatchers.IO) {
+                    runCatching { decodeQrFromImage(context, uri) }.getOrNull()
+                }
+                galleryLoading = false
+                if (text.isNullOrBlank()) {
+                    error = "未在图片中识别到二维码，请换一张更清晰的图片"
+                } else {
+                    result = text
+                }
+            }
+        }
     }
 
     LaunchedEffect(Unit) {
@@ -98,9 +147,9 @@ fun ScanScreen(
         if (granted) {
             QrCameraPreview(
                 modifier = Modifier.fillMaxSize(),
-                paused = result != null,
+                paused = result != null || navigating || galleryLoading,
                 onTorchReady = { torchControl = it },
-                onDecoded = { text -> if (result == null) result = text },
+                onDecoded = { text -> if (result == null && !navigating && !galleryLoading) result = text },
                 onError = { msg -> error = msg },
             )
         } else {
@@ -123,6 +172,18 @@ fun ScanScreen(
             ) {
                 IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "返回", tint = Color.White) }
                 Text("扫一扫", style = MaterialTheme.typography.titleLarge, color = Color.White, modifier = Modifier.weight(1f))
+                // 从本地图库选择图片识别二维码（支持直接扫保存下来的登录二维码/聊天截图）
+                IconButton(
+                    onClick = {
+                        if (!galleryLoading) {
+                            error = null
+                            galleryPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                        }
+                    },
+                    enabled = !galleryLoading,
+                ) {
+                    Icon(Icons.Rounded.PhotoLibrary, contentDescription = "从相册选择", tint = Color.White)
+                }
                 if (granted) {
                     IconButton(onClick = {
                         val next = !torch
@@ -162,7 +223,7 @@ fun ScanScreen(
                     .padding(horizontal = 16.dp, vertical = 8.dp),
             ) {
                 Text(
-                    "将二维码放入框内，即可自动扫描",
+                    if (galleryLoading) "正在识别相册图片…" else "将二维码放入框内自动扫描，也可从右上角相册选图",
                     color = Color.White,
                     style = MaterialTheme.typography.bodyMedium,
                     textAlign = TextAlign.Center,
@@ -175,8 +236,9 @@ fun ScanScreen(
     // 必须交给服务端校验后再由用户确认，所以先跳转到确认页，不在这里展示内容。
     val loginTicket = remember(result) { result?.let { com.aim.core.common.LoginTicket.parse(it) } }
     LaunchedEffect(loginTicket) {
-        if (!loginTicket.isNullOrBlank()) {
-            result = null
+        if (!loginTicket.isNullOrBlank() && !navigating) {
+            navigating = true
+            error = null
             onLoginTicket(loginTicket)
         }
     }
@@ -417,6 +479,54 @@ private fun QrCameraPreview(
             }
         },
     )
+}
+
+/** 从本地图库图片识别二维码：先降采样避免大图 OOM，再依次尝试 0/90/180/270 度旋转。 */
+internal fun decodeQrFromImage(context: Context, uri: Uri): String? {
+    val resolver = context.contentResolver
+    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    runCatching { resolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) } }
+    var sample = 1
+    val longEdge = maxOf(bounds.outWidth, bounds.outHeight)
+    while (longEdge / sample > 1600) sample *= 2
+    val opts = BitmapFactory.Options().apply { inSampleSize = sample }
+    val decoded = runCatching { resolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, opts) } }.getOrNull() ?: return null
+    val reader = MultiFormatReader().apply {
+        setHints(
+            mapOf(
+                DecodeHintType.POSSIBLE_FORMATS to listOf(BarcodeFormat.QR_CODE),
+                DecodeHintType.TRY_HARDER to true,
+            ),
+        )
+    }
+    var current: Bitmap = decoded
+    try {
+        repeat(4) { attempt ->
+            val w = current.width
+            val h = current.height
+            if (w > 0 && h > 0) {
+                val pixels = IntArray(w * h)
+                current.getPixels(pixels, 0, w, 0, 0, w, h)
+                val source = RGBLuminanceSource(w, h, pixels)
+                val text = runCatching {
+                    reader.decodeWithState(BinaryBitmap(HybridBinarizer(source))).text?.trim()
+                }.getOrNull()
+                if (!text.isNullOrBlank()) return text
+                runCatching { reader.reset() }
+            }
+            if (attempt < 3) {
+                val rotated = runCatching {
+                    Bitmap.createBitmap(current, 0, 0, w, h, Matrix().apply { postRotate(90f) }, true)
+                }.getOrNull() ?: return@repeat
+                if (rotated !== current && current !== decoded) current.recycle()
+                current = rotated
+            }
+        }
+    } finally {
+        if (current !== decoded) runCatching { current.recycle() }
+        runCatching { decoded.recycle() }
+    }
+    return null
 }
 
 /** 依次尝试 0° / 90° / 180° / 270°，兼容横屏缓冲与竖屏画面（相机传感器通常旋转 90°）。 */

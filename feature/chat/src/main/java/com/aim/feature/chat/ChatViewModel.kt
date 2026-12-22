@@ -7,10 +7,12 @@ import android.media.MediaRecorder
 import android.net.Uri
 import android.os.Build
 import android.os.SystemClock
+import android.provider.OpenableColumns
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.aim.core.common.AimError
+import com.aim.core.common.AimFormat
 import com.aim.core.common.BuildConfig
 import com.aim.core.common.MediaUrl
 import com.aim.core.model.ChatMessage
@@ -911,13 +913,41 @@ class ChatViewModel @Inject constructor(
 
     fun onMediaPicked(uri: Uri?, name: String = "", kind: String = "image") {
         if (uri == null) return
+        val displayName = name.ifBlank { uri.lastPathSegment ?: "已选择文件" }
+        val size = queryMediaSize(uri)
+        if (size > MAX_SEND_FILE_BYTES) {
+            _state.update {
+                it.copy(
+                    pendingMediaUri = null,
+                    pendingMediaName = "",
+                    pendingMediaKind = "",
+                    attachmentMenuOpen = false,
+                    notice = "${if (kind == "file") "文件" else "媒体文件"}不能超过 50MB（当前 ${AimFormat.size(size)}）",
+                )
+            }
+            return
+        }
         _state.value = _state.value.copy(
             pendingMediaUri = uri,
-            pendingMediaName = name.ifBlank { uri.lastPathSegment ?: "已选择文件" },
+            pendingMediaName = displayName,
             pendingMediaKind = kind,
             attachmentMenuOpen = false,
             notice = null,
         )
+    }
+
+    private fun queryMediaSize(uri: Uri): Long {
+        if (uri.scheme == "file") return uri.path?.let { runCatching { File(it).length() }.getOrDefault(0L) } ?: 0L
+        var size = -1L
+        runCatching {
+            context.contentResolver.query(uri, arrayOf(OpenableColumns.SIZE), null, null, null)?.use { c ->
+                if (c.moveToFirst() && !c.isNull(0)) size = c.getLong(c.getColumnIndex(OpenableColumns.SIZE))
+            }
+        }
+        if (size < 0) runCatching {
+            context.contentResolver.openAssetFileDescriptor(uri, "r")?.use { size = it.length }
+        }
+        return size.coerceAtLeast(0L)
     }
 
     fun clearPendingMedia() {
@@ -929,6 +959,17 @@ class ChatViewModel @Inject constructor(
         val uri = s.pendingMediaUri ?: return
         val kind = s.pendingMediaKind
         val name = s.pendingMediaName
+        val size = queryMediaSize(uri)
+        if (size > MAX_SEND_FILE_BYTES) {
+            _state.value = s.copy(
+                pendingMediaUri = null,
+                pendingMediaName = "",
+                pendingMediaKind = "",
+                error = "${if (kind == "file") "文件" else "媒体文件"}不能超过 50MB（当前 ${AimFormat.size(size)}）",
+                notice = null,
+            )
+            return
+        }
         _state.value = s.copy(pendingMediaUri = null, pendingMediaName = "", pendingMediaKind = "", error = null, notice = null)
         val payload = when (kind) {
             "video" -> OutgoingPayload.Video(uri, name)
@@ -1345,6 +1386,8 @@ class ChatViewModel @Inject constructor(
         const val LOCAL_PREFIX = "local_"
         const val MIN_VOICE_MS = 1000L
         const val MAX_VOICE_MS = 60_000L
+        /** 单文件发送上限：50MB（与产品/微信一致） */
+        const val MAX_SEND_FILE_BYTES = 50L * 1024L * 1024L
 
         /** 服务端 constant.GroupStatusDismissed：群已解散 */
         const val GROUP_STATUS_DISMISSED = 2

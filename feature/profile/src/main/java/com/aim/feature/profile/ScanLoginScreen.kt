@@ -54,7 +54,12 @@ fun ScanLoginScreen(
             Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 8.dp),
         ) {
             if (s.error != null) {
-                AimInfoBanner(s.error ?: "", tone = AimBannerTone.ERROR, modifier = Modifier.padding(bottom = 8.dp))
+                AimInfoBanner(s.error ?: "", tone = AimBannerTone.ERROR, modifier = Modifier.padding(bottom = 4.dp))
+                if (ticket.isNotBlank() && s.target == null && !s.loading) {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center) {
+                        TextButton(onClick = { viewModel.retry("aim://login?ticket=$ticket") }) { Text("重新校验") }
+                    }
+                }
             }
             if (s.confirmed != null) {
                 AimInfoBanner(s.confirmed ?: "", tone = AimBannerTone.SUCCESS, modifier = Modifier.padding(bottom = 8.dp))

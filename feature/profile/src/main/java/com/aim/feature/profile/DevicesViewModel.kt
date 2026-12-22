@@ -110,6 +110,12 @@ class ScanLoginViewModel @Inject constructor(
         }
     }
 
+    fun retry(qrContent: String) {
+        if (_state.value.loading || _state.value.busy) return
+        _state.value = _state.value.copy(target = null, error = null, confirmed = null)
+        scan(qrContent)
+    }
+
     fun confirm(approve: Boolean) {
         val target = _state.value.target ?: return
         if (_state.value.busy) return

@@ -85,7 +85,7 @@ fun AccountSecurityScreen(
                 items = listOf(
                     AimSettingItem(Icons.Rounded.Person, "个人资料", onClick = onOpenProfileInfo),
                     AimSettingItem(Icons.Rounded.Key, "更新访问令牌", onClick = { token = ""; showTokenDialog = true }),
-                    AimSettingItem(Icons.Rounded.Devices, "登录设备管理", onClick = onOpenDevices),
+                    AimSettingItem(Icons.Rounded.Devices, "登录过的设备", onClick = onOpenDevices),
                 ),
                 modifier = Modifier.padding(bottom = 18.dp),
             )

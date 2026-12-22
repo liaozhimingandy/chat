@@ -87,6 +87,10 @@ class AimAuthApi @Inject constructor(
                 lastActiveAt = o.optString("last_active_at"),
                 status = o.optString("status"),
                 isCurrent = o.optBoolean("is_current"),
+                lastLoginAt = o.optString("last_login_at"),
+                firstLoginAt = o.optString("first_login_at"),
+                osVersion = o.optString("os_version"),
+                appVersion = o.optString("app_version"),
             )
         }
     }
@@ -139,7 +143,11 @@ class AimAuthApi @Inject constructor(
         // 1001 ArgsError（客户端表现为「参数错误」）。这里对每个请求生成唯一值，
         // 与 SDK Core 内部 REST 层的行为保持一致。
         val builder = Request.Builder().url(url).header("operationID", UUID.randomUUID().toString())
-        if (bearer != null) builder.header("Authorization", "Bearer $bearer")
+        if (bearer != null) {
+            builder.header("Authorization", "Bearer $bearer")
+            // 兼容部分旧网关/中间件：它们只认 token 头。白名单路由不会因多带这个头受影响。
+            builder.header("token", bearer)
+        }
         if (method == "GET") {
             builder.get()
         } else {
@@ -155,10 +163,26 @@ class AimAuthApi @Inject constructor(
                 val code = env.optInt("errCode", 0)
                 if (code != 0) {
                     val msg = env.optString("errMsg").ifBlank { "认证失败 ($code)" }
-                    // 服务端 errDlt 带的是可直接定位问题的细节（例如缺哪个 header），
-                    // 不进 UI，但必须进日志，否则线上只看到「参数错误」无从排查。
-                    android.util.Log.w("AimAuthApi", "auth failed url=$url code=$code errMsg=$msg errDlt=${env.optString("errDlt")}")
-                    throw AimError(code, msg)
+                    val dlt = env.optString("errDlt")
+                    // 服务端 errDlt 带的是可直接定位问题的细节（例如缺哪个 header / qr 状态冲突），
+                    // 不进 UI 原文，但转成可操作的中文提示，否则线上只看到「参数错误」无从排查。
+                    android.util.Log.w("AimAuthApi", "auth failed url=$url code=$code errMsg=$msg errDlt=$dlt")
+                    val friendly = when {
+                        dlt.contains("qr login state transition rejected", ignoreCase = true) ->
+                            "二维码已失效或已被处理，请在网页端刷新二维码后重新扫描"
+                        dlt.contains("qr login not found or expired", ignoreCase = true) ->
+                            "二维码已过期，请在网页端刷新后重新扫描"
+                        dlt.contains("qr login is not owned", ignoreCase = true) ->
+                            "该二维码不是由当前账号扫描的，请重新扫描"
+                        dlt.contains("header must have token", ignoreCase = true) ->
+                            "登录状态校验失败，请稍后重试"
+                        dlt.contains("invalid body", ignoreCase = true) ->
+                            "登录请求参数异常，请重试"
+                        dlt.isNotBlank() && (msg.isBlank() || msg.contains("ArgsError", ignoreCase = true) || msg.contains("参数错误")) ->
+                            dlt
+                        else -> msg
+                    }
+                    throw AimError(code, friendly)
                 }
                 return env.optJSONObject("data") ?: JSONObject()
             }

@@ -21,7 +21,12 @@ class MediaRepository @Inject constructor(
     suspend fun upload(uri: Uri): Result<UploadedMedia> = runCatching {
         if (sdk.currentUserID().isBlank()) throw AimError(AimError.AUTH, "未登录")
         val (name, size, mime) = queryFileMeta(uri)
+        if (size > MAX_FILE_BYTES) throw AimError(400, "文件不能超过 50MB")
         val local = copyToCache(uri, name)
+        if (local.length() > MAX_FILE_BYTES) {
+            local.delete()
+            throw AimError(400, "文件不能超过 50MB")
+        }
         try {
             val result = sdk.ensureClient().im.uploadFile(local.absolutePath, name, mime)
             if (result.url.isBlank()) throw AimError(0, "SDK 上传结果缺少 URL", "upload")
@@ -74,5 +79,9 @@ class MediaRepository @Inject constructor(
         input.use { src -> FileOutputStream(target).use { dst -> src.copyTo(dst) } }
         if (!target.exists() || target.length() <= 0L) throw AimError(1001, "所选文件为空")
         return target
+    }
+
+    private companion object {
+        const val MAX_FILE_BYTES = 50L * 1024L * 1024L
     }
 }

@@ -1,6 +1,7 @@
 package com.aim.core.sdk
 
 import com.aim.core.common.AimError
+import com.aim.core.common.NetworkStatus
 import com.aim.core.model.CapabilityNotes
 import com.aim.core.model.ChatMessage
 import com.aim.core.model.ConversationIds
@@ -23,6 +24,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONObject
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -76,6 +78,12 @@ class ConversationRepository @Inject constructor(
                 }
                 // 退出登录 / 被踢下线 / 令牌失效都**不清空**本机数据：
                 // 会话与聊天记录留在 SDK 的 aim.db 里，同一账号下次登录继续可用。
+            }
+        }
+        scope.launch {
+            // 网络从无到有：自动补拉一次，把离线期间保留的本地列表刷新成最新
+            NetworkStatus.online.collect { online ->
+                if (online && sdk.currentUserID().isNotBlank()) refresh()
             }
         }
         scope.launch {
@@ -183,14 +191,63 @@ class ConversationRepository @Inject constructor(
                 if (c.conversationID.startsWith("sg_")) c.conversationID.removePrefix("sg_").takeIf { it.isNotBlank() } else null
             }.distinct()
 
-            // 下面这几项都要走网络：无网络时按「空」处理，回落到上一次的昵称/头像，不能拖垮整页
+            // 先发布本地 SQLite 快照，再走网络补昵称/头像/群资料。
+            // 断网时这几项网络请求可能很慢，旧实现会把整页卡在「正在加载会话…」，
+            // 现在用户马上能看到本地会话记录，界面只在顶部显示加载横幅。
+            if (convs.isNotEmpty()) {
+                val quick = convs.map { c ->
+                    val isGroup = c.conversationID.startsWith("sg_")
+                    val peerID = if (isGroup) c.conversationID.removePrefix("sg_") else ConversationIds.peerOf(c.conversationID, uid)
+                    val prev = previous[c.conversationID]
+                    val latest = latestMessage(c)
+                    val latestIDs = setOf(latest?.clientMsgID.orEmpty(), latest?.serverMsgID.orEmpty())
+                        .filter { it.isNotBlank() }.toSet()
+                    latestMsgIDs[c.conversationID] = latestIDs
+                    val revMark = revokedLatest[c.conversationID]
+                    val revokedIsLatest = revMark != null && revMark.ids.isNotEmpty() && latestIDs.any { it in revMark.ids }
+                    ConversationItem(
+                        conversationID = c.conversationID,
+                        isGroup = isGroup,
+                        peerID = peerID,
+                        title = prev?.title?.takeIf { it.isNotBlank() }
+                            ?: if (isGroup) com.aim.core.common.groupTitle(peerID, dissolvedRegistry.nameOf(peerID), 0)
+                            else c.showName.ifBlank { peerID }.ifBlank { "用户" },
+                        faceURL = prev?.faceURL ?: c.faceURL,
+                        unreadCount = c.unreadCount,
+                        isPinned = c.isPinned,
+                        muted = c.recvMsgOpt == 1 && mutedActive(c.conversationID),
+                        draft = c.draftText,
+                        preview = when {
+                            revokedIsLatest -> "消息已撤回"
+                            else -> latest?.let { MessageContent.preview(it) } ?: if (isGroup) "[群聊]" else "[会话]"
+                        },
+                        previewTime = if (revokedIsLatest) maxOf(revMark?.time ?: 0L, latest?.sendTime ?: 0L)
+                        else latest?.sendTime ?: c.latestMsgSendTime,
+                        failed = latest?.status == MessageStatus.FAILED,
+                        manualUnread = c.conversationID in manualUnreadIDs,
+                    )
+                }.sortedWith(compareByDescending<ConversationItem> { it.isPinned }.thenByDescending { it.previewTime })
+                if (sdk.currentUserID() != uid) return@withLock
+                _state.value = _state.value.copy(
+                    loading = firstLoad,
+                    refreshing = !firstLoad,
+                    error = null,
+                    items = quick,
+                    totalUnread = quick.sumOf { it.unreadCount },
+                )
+            }
+
+            // 下面这几项都要走网络：无网络时按「空」处理，回落到上一次的昵称/头像，不能拖垮整页。
+            // 每项加超时，避免断网时远程 RPC 长时间挂起把刷新锁占满。
             val users = if (peerIDs.isEmpty()) emptyMap() else
-                runCatching { client.user.usersInfo(peerIDs) }.getOrDefault(emptyList()).associateBy { it.userID }
+                (withTimeoutOrNull(REMOTE_META_TIMEOUT_MS) { runCatching { client.user.usersInfo(peerIDs) }.getOrNull() } ?: emptyList())
+                    .associateBy { it.userID }
             val friends = if (peerIDs.isEmpty()) emptyMap() else
-                runCatching { client.im.friends() }.getOrDefault(emptyList()).associateBy { it.friendUserID }
+                (withTimeoutOrNull(REMOTE_META_TIMEOUT_MS) { runCatching { client.im.friends() }.getOrNull() } ?: emptyList())
+                    .associateBy { it.friendUserID }
             // 已解散的群查不到资料是正常现象，单条失败不能拖垮整个会话列表
             val groups = if (groupIDs.isEmpty()) emptyMap() else
-                runCatching { client.im.groupsInfo(groupIDs) }.getOrDefault(emptyList())
+                (withTimeoutOrNull(REMOTE_META_TIMEOUT_MS) { runCatching { client.im.groupsInfo(groupIDs) }.getOrNull() } ?: emptyList())
                     .associateBy { it.groupID }
 
             groupIDs.forEach { gid -> groups[gid]?.groupName?.let { dissolvedRegistry.rememberGroup(gid, it) } }
@@ -214,7 +271,12 @@ class ConversationRepository @Inject constructor(
                         group?.groupName ?: dissolvedRegistry.nameOf(peerID),
                         if (retired) 0 else group?.memberCount ?: 0,
                     )
-                    else -> friend?.remark?.ifBlank { user?.nickname ?: friend?.nickname ?: c.showName.ifBlank { peerID } }
+                    else -> friend?.remark?.takeIf { it.isNotBlank() }
+                        ?: user?.nickname?.takeIf { it.isNotBlank() }
+                        ?: friend?.nickname?.takeIf { it.isNotBlank() }
+                        // 离线时 c.showName 往往只是原始用户 ID：优先保留本地上一次解析出的昵称/备注
+                        ?: previousItem?.title?.takeIf { it.isNotBlank() }
+                        ?: c.showName.ifBlank { peerID }
                 }.orEmpty().ifBlank { previousItem?.title.orEmpty() }.ifBlank { peerID }
                 val faceURL = (when {
                     isGroup -> group?.faceURL ?: c.faceURL
@@ -310,8 +372,14 @@ class ConversationRepository @Inject constructor(
                 scheduleRetry()
                 return@withLock
             }
-            // 已经有列表（或重试用尽）：保留上一次列表，只给一个可重试的提示
-            _state.value = _state.value.copy(loading = false, refreshing = false, error = sdk.mapError(e).message)
+            // 已经有列表（或重试用尽）：保留上一次列表，只给一个可重试的提示。
+            // 如果当前本来就断网，顶部已有断网横幅，不再叠一条错误提示；本地记录继续展示。
+            val offline = !NetworkStatus.online.value
+            _state.value = _state.value.copy(
+                loading = false,
+                refreshing = false,
+                error = if (_state.value.items.isNotEmpty() && offline) null else sdk.mapError(e).message,
+            )
         }
     }
 
@@ -515,5 +583,7 @@ class ConversationRepository @Inject constructor(
         const val MAX_FIRST_LOAD_RETRIES = 8
         /** 重试间隔基数（毫秒），按次数线性放大：0.9s、1.8s、2.7s… 总计约 30 秒 */
         const val RETRY_DELAY_MS = 900L
+        /** 会话列表补充昵称/头像/群资料的单次网络等待上限；断网时不能把本地列表刷新卡死 */
+        const val REMOTE_META_TIMEOUT_MS = 2500L
     }
 }

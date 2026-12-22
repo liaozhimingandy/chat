@@ -22,6 +22,27 @@ object AimFormat {
         }
     }
 
+    fun parseIsoMillis(raw: String): Long {
+        val text = raw.trim()
+        if (text.isEmpty()) return 0L
+        // 服务端用 time.RFC3339 输出，可能带小数秒或 +08:00 时区。API 24 没有 java.time，用 SimpleDateFormat 兼容。
+        val patterns = listOf(
+            "yyyy-MM-dd'T'HH:mm:ss.SSSXXX",
+            "yyyy-MM-dd'T'HH:mm:ssXXX",
+            "yyyy-MM-dd'T'HH:mm:ss'Z'",
+            "yyyy-MM-dd'T'HH:mm:ss.SSS'Z'",
+        )
+        for (p in patterns) {
+            val parsed = runCatching {
+                val sdf = SimpleDateFormat(p, Locale.US)
+                sdf.isLenient = false
+                sdf.parse(text)?.time ?: 0L
+            }.getOrDefault(0L)
+            if (parsed > 0L) return parsed
+        }
+        return 0L
+    }
+
     fun fullTime(ts: Long): String {
         val t = ms(ts)
         if (t <= 0) return ""

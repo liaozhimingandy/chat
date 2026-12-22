@@ -2,16 +2,20 @@ package com.aim.feature.conversations
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.aim.core.common.AimFormat
+import com.aim.core.model.AimDevice
 import com.aim.core.model.ConversationIds
 import com.aim.core.model.ConversationItem
 import com.aim.core.model.Friend
 import com.aim.core.sdk.AimSdkManager
+import com.aim.core.sdk.AuthRepository
 import com.aim.core.sdk.ContactRepository
 import com.aim.core.sdk.ConversationRepository
 import com.aim.core.sdk.GroupAvatarRepository
 import com.aim.core.sdk.GroupRepository
 import com.aim.core.sdk.SdkConnectionState
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -19,6 +23,7 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import javax.inject.Inject
 
@@ -35,6 +40,12 @@ data class ConversationsUiState(
     val message: String? = null,
     /** groupID -> 成员前 4 人的 (昵称, 头像)，用于拼群头像 */
     val groupAvatars: Map<String, List<Pair<String, String>>> = emptyMap(),
+    /** 当前账号登录过的设备（服务端权威数据，含 Web/桌面端与已退出记录） */
+    val devices: List<AimDevice> = emptyList(),
+    /** 当前仍在线的 Web/桌面端设备：消息页顶部横幅，可一键退出该端 */
+    val activeWebDevice: AimDevice? = null,
+    /** 正在退出的设备 ID，用于横幅按钮禁用 */
+    val revokingDeviceID: String = "",
 )
 
 @HiltViewModel
@@ -43,38 +54,76 @@ class ConversationsViewModel @Inject constructor(
     private val groupRepo: GroupRepository,
     private val contactsRepo: ContactRepository,
     private val groupAvatarRepo: GroupAvatarRepository,
+    private val auth: AuthRepository,
     private val sdk: AimSdkManager,
 ) : ViewModel() {
     private val query = MutableStateFlow("")
     private val message = MutableStateFlow<String?>(null)
+    private val devices = MutableStateFlow<List<AimDevice>>(emptyList())
+    private val revokingDeviceID = MutableStateFlow("")
 
-    val state: StateFlow<ConversationsUiState> = combine(
+    private data class BaseState(
+        val loading: Boolean = false,
+        val refreshing: Boolean = false,
+        val error: String? = null,
+        val items: List<ConversationItem> = emptyList(),
+        val friends: List<Friend> = emptyList(),
+        val totalUnread: Int = 0,
+        val connection: SdkConnectionState = SdkConnectionState.CLOSED,
+        val searchQuery: String = "",
+        val message: String? = null,
+    )
+
+    private val baseState = combine(
         repo.state, contactsRepo.state, sdk.connectionState, query, message,
     ) { s, contacts, conn, q, msg ->
-        // 会话列表统一排序：置顶优先，其余按最后消息时间倒序；系统通知/陌生人不另开置顶入口
-        val sorted = s.items.sortedWith(
-            compareByDescending<ConversationItem> { it.isPinned }.thenByDescending { it.previewTime },
-        )
-        val filtered = if (q.isBlank()) sorted else sorted.filter {
-            it.title.contains(q, ignoreCase = true) || it.preview.contains(q, ignoreCase = true)
-        }
-        ConversationsUiState(
+        BaseState(
             loading = s.loading,
             refreshing = s.refreshing,
             error = s.error,
-            items = filtered,
+            items = s.items,
             friends = contacts.friends,
             totalUnread = s.totalUnread,
             connection = conn,
             searchQuery = q,
             message = msg,
         )
-    }.combine(groupAvatarRepo.avatars) { st, avatars -> st.copy(groupAvatars = avatars) }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), ConversationsUiState())
+    }
+
+    val state: StateFlow<ConversationsUiState> = combine(
+        baseState, devices, revokingDeviceID, groupAvatarRepo.avatars,
+    ) { base, deviceList, busyID, avatars ->
+        val systemItem = systemNoticeConversation(deviceList)
+        // 会话列表统一排序：置顶优先，其余（含系统通知）按最后时间倒序
+        val combined = if (systemItem != null) base.items + systemItem else base.items
+        val sorted = combined.sortedWith(
+            compareByDescending<ConversationItem> { it.isPinned }.thenByDescending { it.previewTime },
+        )
+        val q = base.searchQuery
+        val filtered = if (q.isBlank()) sorted else sorted.filter {
+            it.title.contains(q, ignoreCase = true) || it.preview.contains(q, ignoreCase = true)
+        }
+        ConversationsUiState(
+            loading = base.loading,
+            refreshing = base.refreshing,
+            error = base.error,
+            items = filtered,
+            friends = base.friends,
+            totalUnread = base.totalUnread,
+            connection = base.connection,
+            searchQuery = q,
+            message = base.message,
+            groupAvatars = avatars,
+            devices = deviceList,
+            activeWebDevice = deviceList.firstOrNull { isWebLike(it) && it.status == "active" },
+            revokingDeviceID = busyID,
+        )
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), ConversationsUiState())
 
     init {
         viewModelScope.launch { repo.refresh() }
         viewModelScope.launch { contactsRepo.refresh() }
+        refreshDevices()
         // 会话里的群补齐头像（前 4 名成员），成员变动事件会让缓存失效后重新拉
         viewModelScope.launch {
             repo.state
@@ -82,14 +131,34 @@ class ConversationsViewModel @Inject constructor(
                 .distinctUntilChanged()
                 .collect { ids -> groupAvatarRepo.ensure(ids) }
         }
+        // 服务端登记了新的 Web/桌面端登录时，无需用户手动刷新也能及时出横幅和系统通知。
+        viewModelScope.launch {
+            while (isActive) {
+                delay(DEVICE_POLL_MS)
+                if (sdk.currentUserID().isNotBlank()) refreshDevices()
+            }
+        }
     }
 
     fun setQuery(q: String) { query.value = q }
     fun clearMessage() { message.value = null }
-    fun refresh() { viewModelScope.launch { repo.refresh() } }
+    fun refresh() {
+        viewModelScope.launch { repo.refresh() }
+        refreshDevices()
+    }
     /** 用户下拉/点击触发的主动刷新：空列表时也走刷新指示器，不切换成整页 loading */
-    fun manualRefresh() { viewModelScope.launch { repo.refresh(manual = true) } }
+    fun manualRefresh() {
+        viewModelScope.launch { repo.refresh(manual = true) }
+        refreshDevices()
+    }
     fun refreshFriends() { viewModelScope.launch { contactsRepo.refresh() } }
+    fun refreshDevices() {
+        viewModelScope.launch {
+            runCatching { auth.devices() }.getOrNull()?.onSuccess { list ->
+                if (sdk.currentUserID().isNotBlank()) devices.value = list
+            }
+        }
+    }
     fun markRead(id: String) { viewModelScope.launch { runCatching { repo.markRead(id) }.onFailure { message.value = it.message } } }
     fun setPinned(id: String, pinned: Boolean) { viewModelScope.launch { runCatching { repo.setPinned(id, pinned) }.onFailure { message.value = it.message } } }
     fun setMuted(id: String, muted: Boolean) { viewModelScope.launch { runCatching { repo.setMuted(id, muted) }.onFailure { message.value = it.message } } }
@@ -106,6 +175,22 @@ class ConversationsViewModel @Inject constructor(
     /** 「不显示」：仅从列表移除会话，本机聊天记录保留；对方发来新消息时会话和历史都会回来 */
     fun hideChat(id: String) { viewModelScope.launch { runCatching { repo.hideConversation(id) }.onFailure { message.value = it.message } } }
 
+    /** 消息页顶部「Web 端已登录」横幅：退出指定的 Web/桌面端设备。 */
+    fun revokeWebDevice(deviceID: String) {
+        if (deviceID.isBlank() || revokingDeviceID.value.isNotBlank()) return
+        revokingDeviceID.value = deviceID
+        viewModelScope.launch {
+            val r = auth.revokeDevice(deviceID)
+            revokingDeviceID.value = ""
+            if (r.isSuccess) {
+                message.value = "已退出该端登录"
+                refreshDevices()
+            } else {
+                message.value = r.exceptionOrNull()?.message ?: "退出设备失败"
+            }
+        }
+    }
+
     fun directConversationID(peerID: String): String = ConversationIds.direct(repo.currentUserID(), peerID.trim())
 
     fun createGroup(groupName: String, memberIDs: List<String>, onCreated: (String) -> Unit = {}) {
@@ -119,6 +204,46 @@ class ConversationsViewModel @Inject constructor(
                     onCreated(convID)
                 }
                 .onFailure { message.value = sdk.mapError(it).message }
+        }
+    }
+
+    private companion object {
+        const val DEVICE_POLL_MS = 20_000L
+        const val SYSTEM_CONVERSATION_ID = "aim_system_notifications"
+
+        fun isWebLike(d: AimDevice): Boolean =
+            d.deviceType.equals("web", ignoreCase = true) || d.platform.equals("web", ignoreCase = true) ||
+                d.deviceType.equals("desktop", ignoreCase = true) || d.platform.equals("desktop", ignoreCase = true)
+
+        fun deviceTime(d: AimDevice): Long {
+            val login = AimFormat.parseIsoMillis(d.lastLoginAt)
+            if (login > 0) return login
+            val active = AimFormat.parseIsoMillis(d.lastActiveAt)
+            if (active > 0) return active
+            return AimFormat.parseIsoMillis(d.firstLoginAt)
+        }
+
+        /** 把服务端设备记录合成一条普通「系统通知」会话：按最近登录/活跃时间参与列表排序。 */
+        fun systemNoticeConversation(list: List<AimDevice>): ConversationItem? {
+            val notices = list.filter { !it.isCurrent && deviceTime(it) > 0 && it.deviceID.isNotBlank() }
+            val latest = notices.maxByOrNull { deviceTime(it) } ?: return null
+            val active = latest.status == "active"
+            val label = when {
+                latest.deviceType.equals("desktop", ignoreCase = true) -> "桌面端"
+                isWebLike(latest) -> "Web 端"
+                else -> latest.typeLabel
+            }
+            val name = latest.deviceName.ifBlank { latest.deviceID }
+            val preview = if (active) "$label 已登录：$name" else "$label 已退出：$name"
+            return ConversationItem(
+                conversationID = SYSTEM_CONVERSATION_ID,
+                isGroup = false,
+                peerID = "system",
+                title = "系统通知",
+                preview = preview,
+                previewTime = deviceTime(latest),
+                isSystem = true,
+            )
         }
     }
 }

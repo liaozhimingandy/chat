@@ -354,6 +354,7 @@ private fun MainNavigation(
                     onOpenProfileInfo = { navController.navigate("profile/info") },
                     onOpenMyQr = { navController.navigate("profile/qr") },
                     onOpenAddFriend = { navController.navigate("addfriend") },
+                    onOpenSystemNotices = { navController.navigate("system/notices") },
                 )
             }
             composable("addfriend") {
@@ -374,6 +375,11 @@ private fun MainNavigation(
                 com.aim.feature.profile.DevicesScreen(
                     onBack = { navController.popBackStack() },
                     onOpenScanLogin = { navController.navigate("scan") },
+                )
+            }
+            composable("system/notices") {
+                com.aim.feature.profile.SystemNotificationsScreen(
+                    onBack = { navController.popBackStack() },
                 )
             }
             composable(
@@ -626,6 +632,7 @@ private fun MainTabs(
     onOpenProfileInfo: () -> Unit,
     onOpenMyQr: () -> Unit,
     onOpenAddFriend: () -> Unit,
+    onOpenSystemNotices: () -> Unit = {},
 ) {
     var selectedTab by rememberSaveable { mutableStateOf(MainTab.CHATS.name) }
     var addFriendRequest by remember { mutableStateOf(false) }
@@ -644,6 +651,7 @@ private fun MainTabs(
                         onOpenScan = onOpenScan,
                         scrollTopSignal = chatsScrollTop,
                         onAddFriend = { onOpenAddFriend() },
+                        onOpenSystemNotices = onOpenSystemNotices,
                     )
                     MainTab.CONTACTS -> ContactsScreen(
                         onOpenChat = onOpenChat,

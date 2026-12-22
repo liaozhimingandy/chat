@@ -59,7 +59,7 @@ fun DevicesScreen(
     LaunchedEffect(Unit) { viewModel.load() }
 
     Column(Modifier.fillMaxSize()) {
-        AimTopBar(title = "登录设备", onBack = onBack)
+        AimTopBar(title = "登录过的设备", onBack = onBack)
         Column(
             Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 8.dp),
         ) {
@@ -70,7 +70,7 @@ fun DevicesScreen(
                 AimInfoBanner(s.error ?: "", tone = AimBannerTone.ERROR, actionLabel = "关闭", onAction = viewModel::clearMessage, modifier = Modifier.padding(bottom = 8.dp))
             }
 
-            AimSectionCard(title = "已登录设备", modifier = Modifier.padding(bottom = 12.dp)) {
+            AimSectionCard(title = "登录过的设备", modifier = Modifier.padding(bottom = 12.dp)) {
                 when {
                     s.loading && s.devices.isEmpty() -> AimLoading("正在读取设备列表…", modifier = Modifier.height(120.dp))
                     s.devices.isEmpty() -> Text(
@@ -112,8 +112,8 @@ fun DevicesScreen(
     pendingRevoke?.let { device ->
         AimConfirmDialog(
             title = "退出该设备",
-            message = "确定让「${device.deviceName.ifBlank { device.deviceID }}」退出登录吗？该设备的会话与刷新令牌会立即失效，连接也会被断开。",
-            confirmText = "退出设备",
+            message = "确定剔除「${device.deviceName.ifBlank { device.deviceID }}」吗？该设备的会话与刷新令牌会立即失效，连接也会被断开。",
+            confirmText = "剔除设备",
             danger = true,
             onConfirm = {
                 pendingRevoke = null
@@ -159,19 +159,28 @@ private fun DeviceRow(device: AimDevice, enabled: Boolean, onRevoke: () -> Unit)
                     Text("当前设备", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
                 }
             }
+            val loginAt = com.aim.core.common.AimFormat.parseIsoMillis(device.lastLoginAt)
+                .takeIf { it > 0 }
+                ?: com.aim.core.common.AimFormat.parseIsoMillis(device.lastActiveAt)
+            val timeText = when {
+                loginAt > 0 -> "最近登录：${com.aim.core.common.AimFormat.time(loginAt)}"
+                device.lastActiveAt.isNotBlank() -> "最近活跃：${device.lastActiveAt}"
+                else -> "最近活跃：—"
+            }
             Text(
-                listOf(device.typeLabel, device.platform.takeIf { it.isNotBlank() } ?: "", "最近活跃：${device.lastActiveAt.ifBlank { "—" }}")
+                listOf(device.typeLabel, device.platform.takeIf { it.isNotBlank() } ?: "", timeText)
                     .filter { it.isNotBlank() }
                     .joinToString(" · "),
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
             if (device.status != "active") {
-                Text("已退出", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.error)
+                Text("已退出登录", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
-        if (device.status == "active") {
-            TextButton(onClick = onRevoke, enabled = enabled) { Text(if (device.isCurrent) "退出" else "下线") }
+        // 当前设备不提供「剔除」入口，避免误把自己踢下线；其它在线设备（Web/桌面/其他手机）可逐台剔除
+        if (device.status == "active" && !device.isCurrent) {
+            TextButton(onClick = onRevoke, enabled = enabled) { Text("剔除") }
         }
     }
 }
