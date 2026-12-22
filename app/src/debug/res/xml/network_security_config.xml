@@ -6,6 +6,8 @@
     <base-config cleartextTrafficPermitted="true">
         <trust-anchors>
             <certificates src="system" />
+            <!-- 调试环境同样信任内置 AIM 根证书，便于使用私有 CA 的测试 HTTPS -->
+            <certificates src="@raw/root" />
         </trust-anchors>
     </base-config>
 
@@ -16,6 +18,7 @@
         <domain includeSubdomains="false">localhost</domain>
         <trust-anchors>
             <certificates src="system" />
+            <certificates src="@raw/root" />
         </trust-anchors>
     </domain-config>
 </network-security-config>

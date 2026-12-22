@@ -3,7 +3,7 @@ package com.aim.feature.chat
 import android.Manifest
 import android.content.Context
 import android.content.pm.PackageManager
-import android.graphics.Color as AndroidColor
+import android.graphics.SurfaceTexture
 import android.hardware.Camera
 import android.media.CamcorderProfile
 import android.media.MediaRecorder
@@ -12,11 +12,11 @@ import android.os.Handler
 import android.os.HandlerThread
 import android.os.Looper
 import android.os.SystemClock
-import android.view.SurfaceHolder
-import android.view.SurfaceView
+import android.view.TextureView
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.awaitEachGesture
@@ -24,6 +24,7 @@ import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -34,16 +35,21 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Cameraswitch
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.FlashOff
 import androidx.compose.material.icons.rounded.FlashOn
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -58,13 +64,20 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.media3.common.MediaItem
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.ui.PlayerView
+import coil.compose.AsyncImage
+import coil.request.ImageRequest
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withTimeoutOrNull
@@ -86,9 +99,10 @@ fun CaptureScreen(
     val context = LocalContext.current
     val controller = remember { CaptureCameraController(context) }
     val mainHandler = remember { Handler(Looper.getMainLooper()) }
-    var surfaceHolder by remember { mutableStateOf<SurfaceHolder?>(null) }
-    var surfaceReady by remember { mutableStateOf(false) }
+    var surfaceTexture by remember { mutableStateOf<SurfaceTexture?>(null) }
     var previewing by remember { mutableStateOf(false) }
+    var previewAspect by remember { mutableStateOf(9f / 16f) }
+    var frontPreview by remember { mutableStateOf(false) }
     var isBack by remember { mutableStateOf(true) }
     val isBackState = rememberUpdatedState(isBack)
     var torch by remember { mutableStateOf(false) }
@@ -112,6 +126,7 @@ fun CaptureScreen(
     var busy by remember { mutableStateOf(false) }
     var seconds by remember { mutableIntStateOf(0) }
     var error by remember { mutableStateOf<String?>(null) }
+    var captured by remember { mutableStateOf<CapturedMedia?>(null) }
 
     LaunchedEffect(Unit) {
         if (!cameraGranted || !audioGranted) {
@@ -131,40 +146,55 @@ fun CaptureScreen(
         }
     }
     BackHandler {
-        if (!recording && !busy) {
+        if (captured != null) {
+            // 预览页返回：回到拍摄页重拍，不直接丢弃整个拍摄流程
+            captured = null
+        } else if (!recording && !busy) {
             if (torch) controller.setTorch(false) { }
             onDismiss()
         }
     }
 
     fun openCamera(back: Boolean) {
-        val h = surfaceHolder ?: return
+        val texture = surfaceTexture ?: return
         error = null
         previewing = false
         controller.open(
-            holder = h,
+            texture = texture,
             back = back,
-            onReady = { mainHandler.post { previewing = true; torch = controller.torchOn } },
+            onReady = { w, h, facing ->
+                mainHandler.post {
+                    val shortSide = minOf(w, h).toFloat()
+                    val longSide = maxOf(w, h).toFloat()
+                    if (shortSide > 0f && longSide > 0f) previewAspect = shortSide / longSide
+                    frontPreview = facing == Camera.CameraInfo.CAMERA_FACING_FRONT
+                    previewing = true
+                    torch = controller.torchOn
+                }
+            },
             onError = { msg -> mainHandler.post { previewing = false; error = msg } },
         )
     }
 
-    // 等 SurfaceView 真正完成 surfaceChanged（拿到有效宽高）后再打开相机并启动预览；
-    // 只在 surfaceCreated 里 setPreviewDisplay/startPreview 在部分机型上会出现黑屏、拍照/录像失败。
-    LaunchedEffect(cameraGranted, surfaceReady, surfaceHolder, isBack) {
-        if (cameraGranted && surfaceReady && surfaceHolder != null) openCamera(isBack)
+    // 等 TextureView 的 SurfaceTexture 真正可用后再打开相机并启动预览。
+    // 预览改用 TextureView：它参与正常的视图/Compose 合成，位于页面背景之上、按钮控件之下，
+    // 不会像 SurfaceView 那样被全屏窗口/Compose 背景盖住导致取景黑屏。
+    LaunchedEffect(cameraGranted, surfaceTexture, isBack) {
+        if (cameraGranted && surfaceTexture != null) openCamera(isBack)
     }
 
     fun shootPhoto() {
         if (busy || recording || !cameraGranted) return
-        val h = surfaceHolder ?: return
+        if (surfaceTexture == null) return
         busy = true
         error = null
         controller.takePhoto(
-            holder = h,
             onPhoto = { file ->
                 busy = false
-                onCaptured(Uri.fromFile(file), "image")
+                error = null
+                torch = false
+                previewing = false
+                captured = CapturedMedia(Uri.fromFile(file), "image")
             },
             onError = { msg ->
                 busy = false
@@ -201,7 +231,10 @@ fun CaptureScreen(
             onVideo = { file ->
                 recording = false
                 busy = false
-                onCaptured(Uri.fromFile(file), "video")
+                error = null
+                torch = false
+                previewing = false
+                captured = CapturedMedia(Uri.fromFile(file), "video")
             },
             onError = { msg ->
                 recording = false
@@ -217,33 +250,52 @@ fun CaptureScreen(
     val stopRef = rememberUpdatedState<() -> Unit> { stopVideo() }
 
     Box(Modifier.fillMaxSize().background(Color.Black)) {
+        val media = captured
+        if (media != null) {
+            CapturedMediaPreview(
+                media = media,
+                onCancel = { onDismiss() },
+                onRetake = {
+                    error = null
+                    previewing = false
+                    captured = null
+                },
+                onSend = { onCaptured(media.uri, media.kind) },
+            )
+        } else {
+            BoxWithConstraints(Modifier.fillMaxSize().clipToBounds()) {
+                // 预览按中心裁切铺满屏幕（类似微信取景），而不是把 16:9 画面直接拉伸变形。
+                val previewModifier = if (maxWidth / maxHeight < previewAspect) {
+            Modifier.height(maxHeight).width((maxHeight.value * previewAspect).dp)
+        } else {
+            Modifier.width(maxWidth).height((maxWidth.value / previewAspect).dp)
+        }
         AndroidView(
-            modifier = Modifier.fillMaxSize(),
+            modifier = previewModifier.align(Alignment.Center),
             factory = { ctx ->
-                SurfaceView(ctx).apply {
-                    setBackgroundColor(AndroidColor.BLACK)
-                    this.holder.addCallback(object : SurfaceHolder.Callback {
-                        override fun surfaceCreated(h: SurfaceHolder) {
-                            surfaceHolder = h
+                TextureView(ctx).apply {
+                    surfaceTextureListener = object : TextureView.SurfaceTextureListener {
+                        override fun onSurfaceTextureAvailable(st: SurfaceTexture, width: Int, height: Int) {
+                            surfaceTexture = st
                         }
 
-                        override fun surfaceChanged(h: SurfaceHolder, format: Int, width: Int, height: Int) {
-                            if (width > 0 && height > 0) {
-                                surfaceHolder = h
-                                surfaceReady = true
-                            }
-                        }
+                        override fun onSurfaceTextureSizeChanged(st: SurfaceTexture, width: Int, height: Int) = Unit
 
-                        override fun surfaceDestroyed(h: SurfaceHolder) {
-                            surfaceReady = false
-                            surfaceHolder = null
+                        override fun onSurfaceTextureDestroyed(st: SurfaceTexture): Boolean {
+                            surfaceTexture = null
                             previewing = false
                             controller.closeCamera()
+                            return true
                         }
-                    })
+
+                        override fun onSurfaceTextureUpdated(st: SurfaceTexture) = Unit
+                    }
                 }
             },
-            update = { view -> view.setBackgroundColor(AndroidColor.BLACK) },
+            update = { view ->
+                // 前置摄像头按镜像显示，符合用户照镜子取景的习惯。
+                view.scaleX = if (frontPreview) -1f else 1f
+            },
         )
 
         if (!cameraGranted) {
@@ -304,14 +356,6 @@ fun CaptureScreen(
                     Icon(Icons.Rounded.Cameraswitch, contentDescription = "切换摄像头", tint = Color.White)
                 }
             }
-        }
-
-        // 取景辅助框
-        if (cameraGranted) {
-            Box(
-                Modifier.align(Alignment.Center).size(230.dp)
-                    .border(1.5.dp, Color.White.copy(alpha = 0.45f), androidx.compose.foundation.shape.RoundedCornerShape(16.dp)),
-            )
         }
 
         // 相机尚未就绪时明确提示，避免用户只看到一片黑不知道发生了什么
@@ -406,8 +450,92 @@ fun CaptureScreen(
                 style = MaterialTheme.typography.bodyMedium,
             )
         }
+            }
+        }
     }
 }
+
+/** 拍摄完成后的微信式预览页：确认无误后点「发送」才真正发送，失败可选择「重拍」。 */
+@Composable
+private fun CapturedMediaPreview(
+    media: CapturedMedia,
+    onCancel: () -> Unit,
+    onRetake: () -> Unit,
+    onSend: () -> Unit,
+) {
+    val context = LocalContext.current
+    Box(Modifier.fillMaxSize().background(Color.Black)) {
+        if (media.kind == "video") {
+            val player = remember(media.uri) {
+                ExoPlayer.Builder(context).build().apply {
+                    setMediaItem(MediaItem.fromUri(media.uri))
+                    repeatMode = androidx.media3.common.Player.REPEAT_MODE_ONE
+                    playWhenReady = true
+                    prepare()
+                }
+            }
+            DisposableEffect(player) { onDispose { player.release() } }
+            AndroidView(
+                factory = { ctx ->
+                    PlayerView(ctx).apply {
+                        this.player = player
+                        useController = false
+                        resizeMode = androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_FIT
+                        setShowBuffering(PlayerView.SHOW_BUFFERING_WHEN_PLAYING)
+                    }
+                },
+                modifier = Modifier.fillMaxSize(),
+            )
+        } else {
+            AsyncImage(
+                model = ImageRequest.Builder(context).data(media.uri).crossfade(false).build(),
+                contentDescription = "拍摄预览",
+                contentScale = ContentScale.Fit,
+                modifier = Modifier.fillMaxSize(),
+            )
+        }
+
+        IconButton(
+            onClick = onCancel,
+            modifier = Modifier.align(Alignment.TopStart).statusBarsPadding().padding(8.dp),
+        ) {
+            Icon(Icons.Rounded.Close, contentDescription = "关闭拍摄", tint = Color.White)
+        }
+
+        Row(
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .padding(horizontal = 32.dp, vertical = 24.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            OutlinedButton(
+                onClick = onRetake,
+                shape = RoundedCornerShape(24.dp),
+                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.85f)),
+                colors = ButtonDefaults.outlinedButtonColors(contentColor = Color.White),
+                modifier = Modifier.height(46.dp),
+            ) {
+                Text("重拍", fontWeight = FontWeight.Medium)
+            }
+            Button(
+                onClick = onSend,
+                shape = RoundedCornerShape(24.dp),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = MaterialTheme.colorScheme.primary,
+                    contentColor = MaterialTheme.colorScheme.onPrimary,
+                ),
+                modifier = Modifier.height(46.dp),
+            ) {
+                Text("发送", fontWeight = FontWeight.SemiBold)
+            }
+        }
+    }
+}
+
+private data class CapturedMedia(val uri: Uri, val kind: String)
 
 private val AimColorDanger = Color(0xFFE53935)
 private const val LONG_PRESS_MS = 420L
@@ -431,7 +559,7 @@ private class CaptureCameraController(private val context: Context) {
     private var torch = false
     val torchOn: Boolean get() = torch
 
-    fun open(holder: SurfaceHolder, back: Boolean, onReady: () -> Unit, onError: (String) -> Unit) {
+    fun open(texture: SurfaceTexture, back: Boolean, onReady: (Int, Int, Int) -> Unit, onError: (String) -> Unit) {
         handler.post {
             releaseCameraOnly()
             val desiredFacing = if (back) Camera.CameraInfo.CAMERA_FACING_BACK else Camera.CameraInfo.CAMERA_FACING_FRONT
@@ -451,33 +579,42 @@ private class CaptureCameraController(private val context: Context) {
                     val params = cam.parameters
                     val dm = context.resources.displayMetrics
                     val size = choosePreviewSize(params.supportedPreviewSizes.orEmpty(), dm.widthPixels, dm.heightPixels)
+                    var chosenWidth = previewWidth
+                    var chosenHeight = previewHeight
                     if (size != null) {
-                        previewWidth = size.width
-                        previewHeight = size.height
+                        chosenWidth = size.width
+                        chosenHeight = size.height
                         params.setPreviewSize(size.width, size.height)
                     }
-                    runCatching {
-                        params.focusMode = if (params.supportedFocusModes?.contains(Camera.Parameters.FOCUS_MODE_CONTINUOUS_PICTURE) == true) {
-                            Camera.Parameters.FOCUS_MODE_CONTINUOUS_PICTURE
-                        } else Camera.Parameters.FOCUS_MODE_AUTO
+                    val focusModes = params.supportedFocusModes.orEmpty()
+                    val focusMode = when {
+                        Camera.Parameters.FOCUS_MODE_CONTINUOUS_PICTURE in focusModes -> Camera.Parameters.FOCUS_MODE_CONTINUOUS_PICTURE
+                        Camera.Parameters.FOCUS_MODE_CONTINUOUS_VIDEO in focusModes -> Camera.Parameters.FOCUS_MODE_CONTINUOUS_VIDEO
+                        Camera.Parameters.FOCUS_MODE_AUTO in focusModes -> Camera.Parameters.FOCUS_MODE_AUTO
+                        Camera.Parameters.FOCUS_MODE_FIXED in focusModes -> Camera.Parameters.FOCUS_MODE_FIXED
+                        else -> null
                     }
+                    if (focusMode != null) runCatching { params.focusMode = focusMode }
                     val display = if (info.facing == Camera.CameraInfo.CAMERA_FACING_FRONT) {
                         (360 - info.orientation) % 360
                     } else info.orientation
                     runCatching { cam.setDisplayOrientation(display) }
-                    // 让 JPEG 按当前方向写入旋转信息，避免竖屏拍出的照片横着。
-                    runCatching { params.setRotation(display) }
+                    // JPEG 不镜像，方向必须使用传感器原始 orientation；前置取景是镜像显示，
+                    // display 角度与 JPEG/录像需要的角度相差 180°，否则前摄预览页会倒立。
+                    runCatching { params.setRotation(info.orientation) }
                     if (torch) runCatching {
                         params.flashMode = Camera.Parameters.FLASH_MODE_TORCH
                     }
                     cam.parameters = params
-                    cam.setPreviewDisplay(holder)
+                    cam.setPreviewTexture(texture)
                     cam.startPreview()
                     camera = cam
                     cameraId = id
                     facing = info.facing
                     sensorOrientation = info.orientation
-                    mainHandler.post { onReady() }
+                    previewWidth = chosenWidth
+                    previewHeight = chosenHeight
+                    mainHandler.post { onReady(chosenWidth, chosenHeight, info.facing) }
                     return@post
                 } catch (t: Throwable) {
                     lastError = t
@@ -519,7 +656,7 @@ private class CaptureCameraController(private val context: Context) {
         }
     }
 
-    fun takePhoto(holder: SurfaceHolder, onPhoto: (File) -> Unit, onError: (String) -> Unit) {
+    fun takePhoto(onPhoto: (File) -> Unit, onError: (String) -> Unit) {
         handler.post {
             val cam = camera
             if (cam == null || recording) {
@@ -595,8 +732,8 @@ private class CaptureCameraController(private val context: Context) {
                     rec.setAudioEncodingBitRate(profile?.audioBitRate?.takeIf { it > 0 } ?: 96_000)
                     rec.setAudioChannels(1)
                 }
-                val hint = if (facing == Camera.CameraInfo.CAMERA_FACING_FRONT) (360 - sensorOrientation) % 360 else sensorOrientation
-                rec.setOrientationHint(hint)
+                // 录像与 JPEG 一样不镜像，方向提示直接使用传感器原始 orientation。
+                rec.setOrientationHint(sensorOrientation)
                 rec.setOutputFile(file.absolutePath)
                 rec.prepare()
                 rec.start()
@@ -688,7 +825,9 @@ private class CaptureCameraController(private val context: Context) {
             val ok = runCatching { Camera.getCameraInfo(i, info) }.isSuccess
             if (ok && info.facing == desiredFacing) preferred += i else fallback += i
         }
-        return preferred + fallback
+        // 明确要前置/后置时，只使用对应朝向的摄像头；不能让前置打开失败后静默回退到后置，
+        // 否则用户点「切换摄像头」看起来像完全没反应。
+        return if (preferred.isNotEmpty()) preferred else fallback
     }
 
     private fun choosePreviewSize(sizes: List<Camera.Size>, viewWidth: Int, viewHeight: Int): Camera.Size? {

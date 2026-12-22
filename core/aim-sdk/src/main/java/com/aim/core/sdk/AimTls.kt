@@ -3,6 +3,7 @@ package com.aim.core.sdk
 import android.content.Context
 import java.security.KeyStore
 import java.security.SecureRandom
+import java.security.cert.CertificateException
 import java.security.cert.CertificateFactory
 import java.security.cert.X509Certificate
 import javax.net.ssl.SSLContext
@@ -13,9 +14,12 @@ import javax.net.ssl.X509TrustManager
 /**
  * Unified TLS trust configuration for AIM HTTP, WebSocket and other HTTPS requests.
  *
- * Trust anchor is the bundled public root CA (res/raw/root.crt, resource id `root`).
+ * Trust anchors = Android system CAs + bundled custom root CA (`res/raw/root.crt`, resource id `root`).
  * Hostname verification, certificate validity and chain verification remain fully enabled.
  * Never falls back to trusting all certificates.
+ *
+ * 生产环境如使用自签/私有 CA 证书：将 PEM 格式根证书（或中间 CA 链）替换到 `app/src/main/res/raw/root.crt`
+ * 与 `ca/root.crt` 即可；Go Core 通过 `AimSdkManager.readBundledCaPem()` 读取同一文件并注入 `tlsCaPem`。
  */
 object AimTls {
     data class Material(val socketFactory: SSLSocketFactory, val trustManager: X509TrustManager)
@@ -36,15 +40,53 @@ object AimTls {
                 load(null, null)
                 setCertificateEntry("aim-root-ca", ca)
             }
-            val tmf = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm()).apply {
+            val bundledTmf = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm()).apply {
                 init(keyStore)
             }
-            val tm = tmf.trustManagers.filterIsInstance<X509TrustManager>().firstOrNull()
+            val bundledTm = bundledTmf.trustManagers.filterIsInstance<X509TrustManager>().firstOrNull()
                 ?: error("No X509TrustManager available for AIM root CA")
+            val systemTmf = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm()).apply {
+                init(null as KeyStore?)
+            }
+            val systemTm = systemTmf.trustManagers.filterIsInstance<X509TrustManager>().firstOrNull()
+            val tm = if (systemTm != null && systemTm !== bundledTm) {
+                CompositeTrustManager(listOf(systemTm, bundledTm))
+            } else {
+                bundledTm
+            }
             val sslContext = SSLContext.getInstance("TLS").apply {
                 init(null, arrayOf(tm), SecureRandom())
             }
             return Material(sslContext.socketFactory, tm).also { cached = it }
+        }
+    }
+
+    /** 同时信任 Android 系统 CA 与内置私有根 CA：任一信任链校验通过即可。 */
+    private class CompositeTrustManager(
+        private val delegates: List<X509TrustManager>,
+    ) : X509TrustManager {
+        override fun checkClientTrusted(chain: Array<X509Certificate>, authType: String) {
+            delegate("client", authType) { it.checkClientTrusted(chain, authType) }
+        }
+
+        override fun checkServerTrusted(chain: Array<X509Certificate>, authType: String) {
+            delegate("server", authType) { it.checkServerTrusted(chain, authType) }
+        }
+
+        override fun getAcceptedIssuers(): Array<X509Certificate> =
+            delegates.flatMap { it.acceptedIssuers.asList() }.distinct().toTypedArray()
+
+        private inline fun delegate(kind: String, authType: String, check: (X509TrustManager) -> Unit) {
+            var last: CertificateException? = null
+            for (tm in delegates) {
+                try {
+                    check(tm)
+                    return
+                } catch (e: CertificateException) {
+                    last = e
+                }
+            }
+            throw last ?: CertificateException("No trust manager accepted the $kind certificate")
         }
     }
 }

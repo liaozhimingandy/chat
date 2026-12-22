@@ -923,7 +923,12 @@ class ChatViewModel @Inject constructor(
         return server.copy(content = if (remote.length() > 0 && server.content.isNotBlank()) remote.toString() else server.content)
     }
 
-    fun onMediaPicked(uri: Uri?, name: String = "", kind: String = "image") {
+    /**
+ * 相册/文件选择后的媒体处理。
+ * @param confirm true 时先进入聊天页确认弹窗；false 表示调用方（相机拍摄预览页）已经让用户确认过，
+ *                校验通过后直接发送。
+ */
+fun onMediaPicked(uri: Uri?, name: String = "", kind: String = "image", confirm: Boolean = true) {
         if (uri == null) return
         val displayName = name.ifBlank { uri.lastPathSegment ?: "已选择文件" }
         val size = queryMediaSize(uri)
@@ -937,6 +942,23 @@ class ChatViewModel @Inject constructor(
                     notice = "${if (kind == "file") "文件" else "媒体文件"}不能超过 50MB（当前 ${AimFormat.size(size)}）",
                 )
             }
+            return
+        }
+        if (!confirm) {
+            _state.value = _state.value.copy(
+                pendingMediaUri = null,
+                pendingMediaName = "",
+                pendingMediaKind = "",
+                attachmentMenuOpen = false,
+                error = null,
+                notice = null,
+            )
+            val payload = when (kind) {
+                "video" -> OutgoingPayload.Video(uri, displayName)
+                "file" -> OutgoingPayload.FileAttachment(uri, displayName)
+                else -> OutgoingPayload.Image(uri, displayName)
+            }
+            enqueueSend(payload)
             return
         }
         _state.value = _state.value.copy(

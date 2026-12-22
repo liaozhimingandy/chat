@@ -3,14 +3,18 @@ package com.aim.core.sdk
 import android.app.Activity
 import android.app.Application
 import android.content.Context
+import android.webkit.CookieManager
+import android.webkit.WebStorage
 import com.aim.core.common.AimError
 import dagger.hilt.android.qualifiers.ApplicationContext
 import io.logto.sdk.android.LogtoClient
 import io.logto.sdk.android.exception.LogtoException
 import io.logto.sdk.android.type.LogtoConfig
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlin.coroutines.resume
@@ -37,8 +41,12 @@ class LogtoAuthManager @Inject constructor(
         usingPersistStorage = true,
     )
 
-    private val client: LogtoClient by lazy {
-        LogtoClient(logtoConfig, context.applicationContext as Application)
+    @Volatile private var clientInstance: LogtoClient? = null
+
+    private fun client(): LogtoClient = clientInstance ?: synchronized(this) {
+        clientInstance ?: LogtoClient(logtoConfig, context.applicationContext as Application).also {
+            clientInstance = it
+        }
     }
 
     private val httpClient = okhttp3.OkHttpClient.Builder()
@@ -80,7 +88,7 @@ class LogtoAuthManager @Inject constructor(
         }
     }
 
-    fun isAuthenticated(): Boolean = runCatching { client.isAuthenticated }.getOrDefault(false)
+    fun isAuthenticated(): Boolean = runCatching { client().isAuthenticated }.getOrDefault(false)
 
     /**
      * 打开 Logto 登录页，成功后返回 Logto Access Token。
@@ -88,10 +96,11 @@ class LogtoAuthManager @Inject constructor(
      * @param activity 必须是 Activity：Logto SDK 需要它承载官方登录页并在返回时回传授权码。
      */
     suspend fun signIn(activity: Activity): String {
+        val logtoClient = client()
         withContext(Dispatchers.Main) {
             suspendCancellableCoroutine<Unit> { cont ->
                 runCatching {
-                    client.signIn(activity, REDIRECT_URI) { exception: LogtoException? ->
+                    logtoClient.signIn(activity, REDIRECT_URI) { exception: LogtoException? ->
                         android.util.Log.i("LogtoAuth", "signIn callback: ${exception?.message}")
                         if (exception == null) {
                             if (cont.isActive) cont.resume(Unit)
@@ -117,7 +126,7 @@ class LogtoAuthManager @Inject constructor(
     suspend fun accessToken(): String = withContext(Dispatchers.IO) {
         suspendCancellableCoroutine { cont ->
             runCatching {
-                client.getAccessToken { exception: LogtoException?, token ->
+                client().getAccessToken { exception: LogtoException?, token ->
                     android.util.Log.i("LogtoAuth", "getAccessToken: ${exception?.message} token=${if (token?.token.isNullOrBlank()) "empty" else "ok"}")
                     if (exception == null && !token?.token.isNullOrBlank()) {
                         if (cont.isActive) cont.resume(token!!.token)
@@ -136,13 +145,49 @@ class LogtoAuthManager @Inject constructor(
         }
     }
 
-    /** 退出 Logto（会尝试撤销令牌并清空 SDK 本地存储）。 */
+    /**
+     * 退出 Logto：撤销令牌并清空 SDK 本地存储、内存实例以及 WebView 登录态。
+     *
+     * 用户退出 AIM 账号后必须彻底清掉账户中心缓存，否则下一次点击「使用 Alsoapp 账户登录」
+     * 会被浏览器/Logto 旧 Cookie 自动静默登录回原账号，无法切换账号。撤销请求失败或超时
+     * 也必须清理本地数据，因此清理逻辑放在 NonCancellable + finally 中。
+     */
     suspend fun signOut() {
-        withContext(Dispatchers.IO) {
-            suspendCancellableCoroutine<Unit> { cont ->
+        val logtoClient = runCatching { client() }.getOrNull()
+        try {
+            if (logtoClient != null) {
+                withTimeoutOrNull(4_000) {
+                    withContext(Dispatchers.IO) {
+                        suspendCancellableCoroutine<Unit> { cont ->
+                            runCatching {
+                                logtoClient.signOut { _: LogtoException? -> if (cont.isActive) cont.resume(Unit) }
+                            }.onFailure { if (cont.isActive) cont.resume(Unit) }
+                        }
+                    }
+                }
+            }
+        } finally {
+            clearLocalSession()
+        }
+    }
+
+    /** 清除本机全部 Logto 缓存：持久化 Token、内存中的 LogtoClient、WebView Cookie/本地存储。 */
+    suspend fun clearLocalSession() {
+        withContext(NonCancellable) {
+            clientInstance = null
+            runCatching {
+                context.applicationContext
+                    .getSharedPreferences("io.logto.client:$APP_ID", Context.MODE_PRIVATE)
+                    .edit()
+                    .clear()
+                    .commit()
+            }
+            withContext(Dispatchers.Main) {
                 runCatching {
-                    client.signOut { _: LogtoException? -> if (cont.isActive) cont.resume(Unit) }
-                }.onFailure { if (cont.isActive) cont.resume(Unit) }
+                    CookieManager.getInstance().removeAllCookies(null)
+                    CookieManager.getInstance().flush()
+                    WebStorage.getInstance().deleteAllData()
+                }
             }
         }
     }
@@ -161,9 +206,12 @@ class LogtoAuthManager @Inject constructor(
          * host 与 path 随意。Logto 对 Native 应用接受任意自定义 scheme，只要
          * **控制台登记值与这里逐字符一致**。
          *
-         * 2026-12-21 起统一为包名反向域名 + 用途：`com.alsoapp.im.auth.logto://callback`。
-         * 比 Logto 示例的 `io.logto.android://...` 更不容易被别的接入 Logto 的 App 抢注同名
-         * scheme 而截获授权码；要彻底防劫持应改用 Android App Links（https + assetlinks.json）。
+         * 2026-12-21 起使用包名反向域名 + 用途的自定义 scheme。
+         * 2026-12-22 Android 安装包名已统一为 `com.alsoapp.aim`，但 Logto 控制台当前
+         * 只登记了旧的 `com.alsoapp.im.auth.logto://callback`。为避免线上登录被
+         * INVALID_REDIRECT_URI 拒绝，本版本暂沿用旧回调；在 Logto 控制台补充登记
+         * `com.alsoapp.aim.auth.logto://callback` 后，再同步修改这里即可。
+         * 要彻底防劫持应改用 Android App Links（https + assetlinks.json）。
          */
         const val REDIRECT_URI = "com.alsoapp.im.auth.logto://callback"
     }

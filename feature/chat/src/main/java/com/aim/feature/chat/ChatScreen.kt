@@ -838,7 +838,7 @@ fun ChatScreen(
                     showCapture = false
                     val ext = if (kind == "video") "mp4" else "jpg"
                     val prefix = if (kind == "video") "录像" else "照片"
-                    viewModel.onMediaPicked(uri, "${prefix}_${System.currentTimeMillis()}.$ext", kind)
+                    viewModel.onMediaPicked(uri, "${prefix}_${System.currentTimeMillis()}.$ext", kind, confirm = false)
                 },
             )
         }

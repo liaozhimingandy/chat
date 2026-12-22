@@ -17,6 +17,7 @@ import com.aim.core.storage.SessionVault
 import com.aim.core.storage.SettingsStore
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -24,6 +25,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
 import javax.inject.Inject
@@ -322,9 +324,11 @@ class AuthRepository @Inject constructor(
         // 撤销的正是当前设备：本地会话立即失效，不再尝试刷新。
         if (deviceId == current.session.deviceId) {
             sessionEpoch.incrementAndGet()
-            runCatching { sdk.logout() }
-            vault.remove(current.user.userID)
-            _state.value = SessionState.SignedOut(vault.sessions(), "当前设备已退出登录")
+            try {
+                runCatching { sdk.logout() }
+            } finally {
+                clearLocalLoginState("当前设备已退出登录")
+            }
         }
     }
 
@@ -333,9 +337,11 @@ class AuthRepository @Inject constructor(
         val cfg = settings.serverConfigOnce()
         val revoked = authApi.logoutAll(cfg.apiUrl, current.session.token)
         sessionEpoch.incrementAndGet()
-        runCatching { sdk.logout() }
-        vault.remove(current.user.userID)
-        _state.value = SessionState.SignedOut(vault.sessions(), "已退出全部设备")
+        try {
+            runCatching { sdk.logout() }
+        } finally {
+            clearLocalLoginState("已退出全部设备")
+        }
         revoked
     }
 
@@ -453,16 +459,31 @@ class AuthRepository @Inject constructor(
         }
     }
 
+    /** 登录页修改服务地址后调用：释放仍绑定旧地址的预热客户端，避免登录后连到旧服务器。 */
+    suspend fun onServerConfigChanged() {
+        sdk.onServerConfigChanged()
+    }
+
     suspend fun logout() {
-        val current = _state.value as? SessionState.SignedIn
         sessionEpoch.incrementAndGet()
         try {
             sdk.logout()
         } finally {
-            runCatching { AimVoicePlayer.reset() }
-            if (current != null) vault.remove(current.user.userID)
-            _state.value = SessionState.SignedOut(vault.sessions())
+            clearLocalLoginState()
         }
+    }
+
+    /**
+     * 退出登录后的统一本地清理：
+     * - 清空 SessionVault 中保存的全部账号会话，避免登录页/冷启动继续用旧缓存自动登录；
+     * - 清理 Logto SDK 持久化 Token、内存实例与 WebView 登录态，下一次登录必须重新选择/输入账号；
+     * - 切回未登录状态（不再携带残留的已保存账号列表）。
+     */
+    private suspend fun clearLocalLoginState(message: String? = null) = withContext(NonCancellable) {
+        runCatching { AimVoicePlayer.reset() }
+        vault.clear()
+        runCatching { logto.signOut() }
+        _state.value = SessionState.SignedOut(emptyList(), message)
     }
 
     suspend fun updateToken(rawToken: String): Result<Unit> = runCatching {

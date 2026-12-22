@@ -15,6 +15,7 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import javax.inject.Inject
 
@@ -50,12 +51,23 @@ class AuthViewModel @Inject constructor(
     private val settings: SettingsStore,
 ) : ViewModel() {
     private val form = MutableStateFlow(AuthFormState())
+    /** 用户是否已手动修改过地址输入框；避免异步读取已保存配置时覆盖正在输入的内容。 */
+    private var endpointsDirty = false
+
+    init {
+        viewModelScope.launch {
+            val cfg = settings.serverConfigOnce()
+            if (!endpointsDirty) {
+                form.update { it.copy(apiUrl = cfg.apiUrl, wsUrl = cfg.wsUrl, brokerUrl = cfg.brokerUrl) }
+            }
+        }
+    }
 
     val state: StateFlow<AuthUiState> = combine(auth.state, form, settings.serverConfig) { session, f, cfg ->
         AuthUiState(
             session = session,
             connection = SdkConnectionState.CLOSED,
-            form = f.copy(apiUrl = f.apiUrl.takeIf { it != SettingsStore.DEFAULT_API } ?: cfg.apiUrl, wsUrl = f.wsUrl.takeIf { it != SettingsStore.DEFAULT_WS } ?: cfg.wsUrl, brokerUrl = f.brokerUrl.takeIf { it != SettingsStore.DEFAULT_BROKER } ?: cfg.brokerUrl),
+            form = f,
             savedSessions = session.let { when (it) { is SessionState.SignedOut -> it.saved; is SessionState.SignedIn -> emptyList(); else -> emptyList() } },
             config = cfg,
         )
@@ -74,9 +86,9 @@ class AuthViewModel @Inject constructor(
         form.value = form.value.copy(message = "请先阅读并同意《用户协议》和《隐私政策》")
     }
     fun toggleServerConfig() { form.value = form.value.copy(showServerConfig = !form.value.showServerConfig, message = null) }
-    fun setApiUrl(v: String) { form.value = form.value.copy(apiUrl = v) }
-    fun setWsUrl(v: String) { form.value = form.value.copy(wsUrl = v) }
-    fun setBrokerUrl(v: String) { form.value = form.value.copy(brokerUrl = v) }
+    fun setApiUrl(v: String) { endpointsDirty = true; form.value = form.value.copy(apiUrl = v) }
+    fun setWsUrl(v: String) { endpointsDirty = true; form.value = form.value.copy(wsUrl = v) }
+    fun setBrokerUrl(v: String) { endpointsDirty = true; form.value = form.value.copy(brokerUrl = v) }
     fun clearMessage() { form.value = form.value.copy(message = null, info = null); auth.clearError() }
 
     fun saveServerConfig() {
@@ -84,9 +96,25 @@ class AuthViewModel @Inject constructor(
         if (f.apiUrl.isBlank() || f.wsUrl.isBlank() || f.brokerUrl.isBlank()) {
             form.value = f.copy(message = "API / WebSocket / Broker 地址均不能为空"); return
         }
+        val normalized = ServerConfig(
+            apiUrl = f.apiUrl.trim().trimEnd('/'),
+            wsUrl = f.wsUrl.trim().trimEnd('/'),
+            brokerUrl = f.brokerUrl.trim().trimEnd('/'),
+        )
         viewModelScope.launch {
-            settings.updateServerConfig(ServerConfig(f.apiUrl, f.wsUrl, f.brokerUrl))
-            form.value = form.value.copy(info = "服务地址已保存", message = null, showServerConfig = false)
+            settings.updateServerConfig(normalized)
+            auth.onServerConfigChanged()
+            form.update {
+                it.copy(
+                    apiUrl = normalized.apiUrl,
+                    wsUrl = normalized.wsUrl,
+                    brokerUrl = normalized.brokerUrl,
+                    info = "服务地址已保存",
+                    message = null,
+                    showServerConfig = false,
+                )
+            }
+            endpointsDirty = false
         }
     }
 

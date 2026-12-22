@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <network-security-config>
-    <!-- Release/production: platform trust anchors only.
+    <!-- Release/production: trust Android system CAs plus the bundled AIM root CA (res/raw/root.crt).
          cleartextTrafficPermitted 打开到 true，是因为内置浏览器需要按用户选择加载明文 http 网页；
          真正的开关在应用层：「设置 → 通用 → 允许打开明文网页」默认关闭，
          且每次打开 http 页面都会先弹风险提示（见 feature:browser 的明文闸门）。
@@ -8,6 +8,8 @@
     <base-config cleartextTrafficPermitted="true">
         <trust-anchors>
             <certificates src="system" />
+            <!-- 自定义根证书：生产 HTTPS 使用私有 CA 时由 WebView / 系统网络栈信任 -->
+            <certificates src="@raw/root" />
         </trust-anchors>
     </base-config>
 

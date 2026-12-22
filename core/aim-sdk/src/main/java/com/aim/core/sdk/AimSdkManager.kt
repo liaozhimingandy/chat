@@ -31,6 +31,7 @@ import im.aim.sdk.AIMLifecycle
 import im.aim.sdk.AIMMediaEngine
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -42,6 +43,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONObject
 import java.io.IOException
 import javax.inject.Inject
@@ -73,6 +75,8 @@ class AimSdkManager @Inject constructor(
     private val stateLock = Any()
     private val clientMutex = kotlinx.coroutines.sync.Mutex()
     private var client: AIMClient? = null
+    /** 创建 [client] 时绑定的服务端地址；地址变化后必须重建客户端，不能继续复用旧句柄。 */
+    private var clientConfig: ServerConfig? = null
     private var mediaEngine: AIMMediaEngine? = null
     private var lifecycle: AIMLifecycle? = null
     private var loginUserID: String = ""
@@ -183,20 +187,30 @@ class AimSdkManager @Inject constructor(
         if (resId == 0) null else app.resources.openRawResource(resId).bufferedReader().use { it.readText() }
     }.getOrNull()
     suspend fun ensureClient(): AIMClient = clientMutex.withLock {
-        client?.let { return@withLock it }
+        ensureClientLocked(settingsStore.serverConfigOnce())
+    }
+
+    /** 调用方必须已持有 [clientMutex]。 */
+    private suspend fun ensureClientLocked(cfg: ServerConfig): AIMClient {
+        client?.takeIf { clientConfig == cfg }?.let { return it }
+        if (client != null) {
+            // 服务地址变更：旧客户端仍绑定旧地址，必须释放后重建，否则登录后长连接会连到旧服务器。
+            android.util.Log.i("AimSdk", "server config changed, rebuilding client")
+            discardCurrentLocked(closeInBackground = true)
+        }
         eventAdapter.updateConnectionState(SdkConnectionState.INITIALIZING)
-        return@withLock try {
+        return try {
             // 创建客户端会安装 ProcessLifecycleOwner 观察者，SDK 要求必须在主线程执行；
             // 自动登录运行在后台调度器上，这里统一切回主线程，避免 "addObserver must be called on the main thread"。
-            withContext(Dispatchers.Main.immediate) { createClient() }
+            withContext(Dispatchers.Main.immediate) { createClient(cfg) }
         } catch (t: Throwable) {
             eventAdapter.updateConnectionState(SdkConnectionState.FAILED)
             throw mapError(t, AimErrorSource.INITIALIZATION)
         }
     }
 
-    private suspend fun createClient(): AIMClient {
-        val cfg = settingsStore.serverConfigOnce()
+    /** 调用方必须已持有 [clientMutex]。 */
+    private suspend fun createClient(cfg: ServerConfig): AIMClient {
         val app = context.applicationContext as Application
         val config = AIMConfig(
             apiUrl = cfg.apiUrl,
@@ -221,20 +235,83 @@ class AimSdkManager @Inject constructor(
         val lc = AIMLifecycle(app).also { it.install(created) }
         synchronized(stateLock) {
             client = created
+            clientConfig = cfg
             mediaEngine = engine
             lifecycle = lc
         }
+        android.util.Log.i("AimSdk", "client created platform=$clientPlatformID api=${cfg.apiUrl} ws=${cfg.wsUrl}")
         // 事件采集必须在登录前启动；Go 侧默认桥接也已在 Start 内安装。
         eventAdapter.attach(created, loginUserID)
         return created
     }
 
-    suspend fun login(userID: String, token: String): AIMIdentity {
-        alignPlatformWith(token)
-        val c = ensureClient()
+    /**
+     * 摘除当前客户端并释放其 native 句柄。调用方必须已持有 [clientMutex]。
+     *
+     * 先同步清空 [client]/[clientConfig]/媒体/生命周期引用并解绑事件采集，再关闭旧句柄：
+     * 任何随后进入的调用都只会拿到 null 或新建的客户端，不会拿到正在被关闭的句柄
+     * （否则 Go 侧 `Core.get()` 会返回 `unknown handle: cN`）。
+     */
+    private suspend fun discardCurrentLocked(closeInBackground: Boolean, doLogout: Boolean = false) {
+        val old: AIMClient?
+        val engine: AIMMediaEngine?
+        val lc: AIMLifecycle?
+        synchronized(stateLock) {
+            old = client
+            client = null
+            clientConfig = null
+            engine = mediaEngine
+            mediaEngine = null
+            lc = lifecycle
+            lifecycle = null
+        }
+        loginUserID = ""
+        _identity.value = null
+        eventAdapter.detach()
+        lc?.let { runCatching { it.uninstall() } }
+        if (old == null) {
+            eventAdapter.updateConnectionState(SdkConnectionState.CLOSED)
+            return
+        }
+        if (closeInBackground) {
+            scope.launch(Dispatchers.IO) {
+                runCatching { withTimeoutOrNull(30_000) { old.close() } }
+                engine?.let { runCatching { withTimeoutOrNull(5_000) { it.release() } } }
+            }
+            eventAdapter.updateConnectionState(SdkConnectionState.CLOSED)
+            return
+        }
+        // 前台登出/重建路径：即使外层超时取消，也要把旧句柄的清理动作完整跑完。
+        withContext(NonCancellable) {
+            if (doLogout) {
+                runCatching { withTimeoutOrNull(4_000) { old.logout() } }
+            }
+            runCatching { withTimeoutOrNull(6_000) { old.close() } }
+            engine?.let { runCatching { withTimeoutOrNull(5_000) { it.release() } } }
+        }
+        eventAdapter.updateConnectionState(SdkConnectionState.CLOSED)
+    }
+
+    private fun isUnknownHandle(t: Throwable): Boolean =
+        t.message?.contains("unknown handle", ignoreCase = true) == true ||
+            generateSequence<Throwable>(t) { it.cause }.any { it.message?.contains("unknown handle", ignoreCase = true) == true }
+
+    suspend fun login(userID: String, token: String): AIMIdentity = clientMutex.withLock {
+        alignPlatformLocked(token)
+        var c = ensureClientLocked(settingsStore.serverConfigOnce())
         eventAdapter.setAccount(userID)
-        return try {
-            val id = c.login(userID, token)
+        return@withLock try {
+            val id = try {
+                c.login(userID, token)
+            } catch (t: Throwable) {
+                // 旧句柄若已被底层回收，丢弃并重建一次，避免把 technical handle 错误直接抛给登录页。
+                if (!isUnknownHandle(t)) throw t
+                android.util.Log.w("AimSdk", "login hit stale handle, rebuilding client: ${t.message}")
+                discardCurrentLocked(closeInBackground = true)
+                c = ensureClientLocked(settingsStore.serverConfigOnce())
+                eventAdapter.setAccount(userID)
+                c.login(userID, token)
+            }
             loginUserID = userID
             _identity.value = id
             if (eventAdapter.connectionState.value !in setOf(
@@ -249,26 +326,8 @@ class AimSdkManager @Inject constructor(
         }
     }
 
-    suspend fun logout() {
-        val c = client
-        loginUserID = ""
-        _identity.value = null
-        // 必须先 detach：SDK 的 AIMCore.close() 在「事件通道被关闭、仍有挂起接收者」时会把
-        // ClosedReceiveChannelException 抛到它自己的协程里，宿主側 try/catch 接不到，会直接崩溃。
-        // 先停掉我们的事件采集，close 时就没有挂起接收者。
-        eventAdapter.detach()
-        if (c != null) {
-            runCatching { withTimeout(8_000) { c.logout() } }
-            runCatching { withTimeout(8_000) { c.close() } }
-        }
-        try { mediaEngine?.release() } catch (_: Throwable) { }
-        synchronized(stateLock) {
-            lifecycle?.uninstall()
-            lifecycle = null
-            mediaEngine = null
-            client = null
-        }
-        eventAdapter.updateConnectionState(SdkConnectionState.CLOSED)
+    suspend fun logout() = clientMutex.withLock {
+        discardCurrentLocked(closeInBackground = false, doLogout = true)
     }
 
     /**
@@ -283,24 +342,20 @@ class AimSdkManager @Inject constructor(
      * （每个 Client 持有独立的 LoginMgr 与数据库句柄，不影响新建的 Client）。
      */
     suspend fun resetForRelogin() = clientMutex.withLock {
-        loginUserID = ""
-        _identity.value = null
-        eventAdapter.detach()
-        val old: AIMClient?
-        val engine: AIMMediaEngine?
-        synchronized(stateLock) {
-            old = client
-            engine = mediaEngine
-            lifecycle?.let { lc -> runCatching { lc.uninstall() } }
-            lifecycle = null
-            mediaEngine = null
-            client = null
-        }
-        engine?.let { runCatching { it.release() } }
-        eventAdapter.updateConnectionState(SdkConnectionState.CLOSED)
-        if (old != null) {
-            scope.launch(Dispatchers.IO) { runCatching { withTimeout(30_000) { old.close() } } }
-        }
+        discardCurrentLocked(closeInBackground = true)
+    }
+
+    /**
+     * 登录页保存服务地址后调用：若当前只有预热/未登录的客户端，立即释放旧配置客户端，
+     * 确保下一次登录必然使用新地址创建客户端。已登录会话不打断，退出登录后生效。
+     */
+    suspend fun onServerConfigChanged() = clientMutex.withLock {
+        val cfg = settingsStore.serverConfigOnce()
+        val existing = client ?: return@withLock
+        if (clientConfig == cfg) return@withLock
+        if (loginUserID.isNotBlank()) return@withLock
+        android.util.Log.i("AimSdk", "server config saved while idle, releasing prewarmed client")
+        discardCurrentLocked(closeInBackground = true)
     }
 
     suspend fun setToken(token: String, expiresAt: Long = 0) {
@@ -308,15 +363,15 @@ class AimSdkManager @Inject constructor(
     }
 
     /**
-     * 让 native 客户端的平台号与即将使用的 Token 对齐。
+     * 让 native 客户端的平台号与即将使用的 Token 对齐。调用方必须已持有 [clientMutex]。
      *
      * AIMConfig 只在创建客户端时生效，平台号变化必须重建客户端；否则 web/其它平台的
      * 开发 Token 在移动端登录会被网关判为 platform 不匹配而直接失效。
      */
-    private suspend fun alignPlatformWith(token: String) {
+    private suspend fun alignPlatformLocked(token: String) {
         val pid = JwtUtils.platformId(token).takeIf { it > 0 } ?: ANDROID_PLATFORM_ID
         if (pid == clientPlatformID) return
-        if (client != null) runCatching { logout() }
+        if (client != null) discardCurrentLocked(closeInBackground = false, doLogout = true)
         clientPlatformID = pid
     }
 

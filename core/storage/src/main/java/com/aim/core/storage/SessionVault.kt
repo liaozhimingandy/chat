@@ -164,6 +164,16 @@ class SessionVault @Inject constructor(
         editor.apply()
     }
 
+    /** 退出登录时清空本机保存的全部账号会话，避免下次启动/登录自动使用旧账号缓存。 */
+    @Synchronized
+    fun clear() {
+        prefs.edit()
+            .remove("sessions")
+            .remove("active_user")
+            .remove("last_home_user")
+            .apply()
+    }
+
     private fun write(list: List<AppSession>) {
         val arr = JSONArray()
         list.forEach { s ->
