@@ -540,7 +540,12 @@ class AuthRepository @Inject constructor(
         val current = _state.value as? SessionState.SignedIn ?: return
         sessionEpoch.incrementAndGet()
         runCatching { sdk.logout() }
-        vault.remove(current.user.userID)
+        withContext(NonCancellable) {
+            vault.remove(current.user.userID)
+            // 被其他设备顶下线后不再保留账户中心（Logto）登录态，否则本机点登录会直接静默
+            // 复用旧的 Logto Token 回到原账号，既绕过了账户中心重新认证，也无法切换账号。
+            runCatching { logto.signOut() }
+        }
         _state.value = SessionState.SignedOut(vault.sessions(), "账号已在其他设备登录，请重新登录")
     }
 
@@ -622,7 +627,13 @@ class AuthRepository @Inject constructor(
     private suspend fun abandonSession(uid: String, message: String, keepSaved: Boolean) {
         sessionEpoch.incrementAndGet()
         runCatching { sdk.resetForRelogin() }
-        if (!keepSaved) vault.remove(uid)
+        if (!keepSaved) {
+            withContext(NonCancellable) {
+                vault.remove(uid)
+                // 登录态确定失效时同步清掉 Logto 账户中心缓存，重新登录必须重新走账户中心认证。
+                runCatching { logto.signOut() }
+            }
+        }
         _state.value = SessionState.SignedOut(vault.sessions(), message)
     }
 

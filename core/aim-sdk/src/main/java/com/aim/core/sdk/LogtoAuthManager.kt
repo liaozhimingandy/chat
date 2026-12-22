@@ -14,7 +14,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
-import kotlinx.coroutines.withTimeoutOrNull
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlin.coroutines.resume
@@ -156,14 +155,16 @@ class LogtoAuthManager @Inject constructor(
         val logtoClient = runCatching { client() }.getOrNull()
         try {
             if (logtoClient != null) {
-                withTimeoutOrNull(4_000) {
-                    withContext(Dispatchers.IO) {
-                        suspendCancellableCoroutine<Unit> { cont ->
-                            runCatching {
-                                logtoClient.signOut { _: LogtoException? -> if (cont.isActive) cont.resume(Unit) }
-                            }.onFailure { if (cont.isActive) cont.resume(Unit) }
+                // LogtoClient.signOut() 会同步清空内存 token 与持久化 prefs、清 WebView Cookie，
+                // 撤销令牌只是后台网络请求；不等待撤销回调，避免网络慢时延迟退出页或残留登录态。
+                withContext(Dispatchers.IO) {
+                    runCatching {
+                        logtoClient.signOut { exception: LogtoException? ->
+                            if (exception != null) {
+                                android.util.Log.w("LogtoAuth", "signOut revoke failed: ${exception.message}")
+                            }
                         }
-                    }
+                    }.onFailure { android.util.Log.w("LogtoAuth", "signOut failed: ${it.message}") }
                 }
             }
         } finally {
