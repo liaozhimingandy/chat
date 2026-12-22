@@ -144,6 +144,19 @@ class ConversationsViewModel @Inject constructor(
                 }
             }
         }
+        // 服务端通过 IM 长连接推送设备事件（auth.device）时立即刷新：网页端刚登录就能出横幅并提示，
+        // 不必等 20 秒轮询；断网或漏推时仍由下面的定时轮询兜底。
+        viewModelScope.launch {
+            auth.deviceEvents.collect { data ->
+                val obj = runCatching { org.json.JSONObject(data) }.getOrNull()
+                val action = obj?.optString("action").orEmpty()
+                if (action == "login") {
+                    val name = obj?.optString("device_name").orEmpty().ifBlank { "网页端" }
+                    message.value = "$name 已登录，可在顶部退出该端"
+                }
+                refreshDevices()
+            }
+        }
         // 服务端登记了新的 Web/桌面端登录时，无需用户手动刷新也能及时出横幅和系统通知。
         viewModelScope.launch {
             while (isActive) {

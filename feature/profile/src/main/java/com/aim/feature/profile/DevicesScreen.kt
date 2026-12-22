@@ -55,6 +55,7 @@ fun DevicesScreen(
     val s by viewModel.state.collectAsState()
     var pendingRevoke by remember { mutableStateOf<AimDevice?>(null) }
     var showLogoutAll by remember { mutableStateOf(false) }
+    var showLogoutOthers by remember { mutableStateOf(false) }
 
     LaunchedEffect(Unit) { viewModel.load() }
 
@@ -97,9 +98,13 @@ fun DevicesScreen(
             )
 
             AimSettingsGroup(
-                items = listOf(
-                    AimSettingItem(Icons.AutoMirrored.Rounded.Logout, "退出全部设备", onClick = { showLogoutAll = true }),
-                ),
+                title = "设备下线",
+                items = buildList {
+                    if (s.devices.any { it.status == "active" && !it.isCurrent }) {
+                        add(AimSettingItem(Icons.Rounded.Devices, "退出其他设备", onClick = { showLogoutOthers = true }))
+                    }
+                    add(AimSettingItem(Icons.AutoMirrored.Rounded.Logout, "退出全部设备", onClick = { showLogoutAll = true }))
+                },
             )
             Spacer(Modifier.height(24.dp))
         }
@@ -120,6 +125,20 @@ fun DevicesScreen(
                 viewModel.revoke(device.deviceID)
             },
             onDismiss = { pendingRevoke = null },
+        )
+    }
+
+    if (showLogoutOthers) {
+        AimConfirmDialog(
+            title = "退出其他设备",
+            message = "当前的网页端、桌面端和其它手机将全部退出登录，当前手机会保持登录。",
+            confirmText = "退出其他设备",
+            danger = true,
+            onConfirm = {
+                showLogoutOthers = false
+                viewModel.logoutOthers()
+            },
+            onDismiss = { showLogoutOthers = false },
         )
     }
 

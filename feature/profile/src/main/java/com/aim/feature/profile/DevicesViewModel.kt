@@ -71,6 +71,24 @@ class DevicesViewModel @Inject constructor(
         }
     }
 
+    /** 微信式「退出其他设备」：只下线除当前手机外的其它端，本机保持登录。 */
+    fun logoutOthers() {
+        if (_state.value.busy) return
+        _state.value = _state.value.copy(busy = true, error = null, notice = null)
+        viewModelScope.launch {
+            val r = auth.logoutOtherDevices()
+            if (r.isSuccess) {
+                _state.value = _state.value.copy(
+                    busy = false,
+                    notice = "已退出其他设备（${r.getOrDefault(0)} 台）",
+                )
+                load()
+            } else {
+                _state.value = _state.value.copy(busy = false, error = r.exceptionOrNull()?.message)
+            }
+        }
+    }
+
     fun clearMessage() {
         _state.value = _state.value.copy(error = null, notice = null)
     }

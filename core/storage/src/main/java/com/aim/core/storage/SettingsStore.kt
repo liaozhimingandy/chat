@@ -2,6 +2,7 @@ package com.aim.core.storage
 
 import android.content.Context
 import androidx.datastore.core.DataStore
+import androidx.datastore.preferences.core.MutablePreferences
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
@@ -63,17 +64,90 @@ class SettingsStore @Inject constructor(
      */
     val allowCleartextHttp: Flow<Boolean> = store.data.map { it[KEY_ALLOW_CLEARTEXT_HTTP] ?: false }
 
-    suspend fun setAllowCleartextHttp(enabled: Boolean) {
-        store.edit { it[KEY_ALLOW_CLEARTEXT_HTTP] = enabled }
+    /** 用户主动修改了需要跨端同步的配置；时间戳用于登录时与云端比较新旧。 */
+    private fun MutablePreferences.touchSyncUpdatedAt(now: Long = System.currentTimeMillis()) {
+        this[KEY_SYNC_UPDATED_AT] = now.toString()
     }
-    suspend fun setVibrationEnabled(enabled: Boolean) { store.edit { it[KEY_VIBRATION] = enabled } }
+
+    /** 本机设置最近一次修改时间（毫秒）；0 表示还没改过。 */
+    val syncUpdatedAt: Flow<Long> = store.data.map { it[KEY_SYNC_UPDATED_AT]?.toLongOrNull() ?: 0L }
+    suspend fun syncUpdatedAtOnce(): Long = syncUpdatedAt.first()
+    /** 与服务端 updated_at 对齐，不改变设置内容。 */
+    suspend fun markSyncUpdatedAt(value: Long) {
+        store.edit { it[KEY_SYNC_UPDATED_AT] = value.coerceAtLeast(0L).toString() }
+    }
+    /** 本机设置时间戳归属的账号；换账号登录时不能拿上个账号的时间戳覆盖新账号云端配置。 */
+    suspend fun syncOwnerOnce(): String = store.data.first()[KEY_SYNC_OWNER].orEmpty()
+    suspend fun markSyncOwner(userID: String) {
+        store.edit { it[KEY_SYNC_OWNER] = userID }
+    }
+
+    /** 导出可跨端同步的本机设置（写入服务端 im_user.ex.settings）。 */
+    suspend fun syncSnapshot(): JSONObject {
+        val p = store.data.first()
+        return JSONObject()
+            .put("theme_mode", p[KEY_THEME] ?: "system")
+            .put("notifications_enabled", p[KEY_NOTIFY] ?: true)
+            .put("dnd_enabled", p[KEY_DND] ?: false)
+            .put("message_sound_enabled", p[KEY_MESSAGE_SOUND] ?: true)
+            .put("notification_preview_enabled", p[KEY_NOTIFY_PREVIEW] ?: true)
+            .put("vibration_enabled", p[KEY_VIBRATION] ?: true)
+            .put("care_mode", p[KEY_CARE_MODE] ?: false)
+            .put("earpiece_mode", p[KEY_EARPIECE] ?: true)
+            .put("default_chat_background", (p[KEY_DEFAULT_CHAT_BG]?.toIntOrNull() ?: 0).coerceIn(0, 5))
+            .put("allow_cleartext_http", p[KEY_ALLOW_CLEARTEXT_HTTP] ?: false)
+            .put("discovery_order", p[KEY_DISCOVERY_ORDER] ?: DEFAULT_DISCOVERY_ORDER.joinToString(","))
+            .put("discovery_hidden", p[KEY_DISCOVERY_HIDDEN] ?: "")
+            .put("font_scale", (p[KEY_FONT_SCALE]?.toFloatOrNull() ?: 1f).coerceIn(0.85f, 1.3f))
+    }
+
+    /** 应用云端设置到本机；不触发 touch，避免登录拉取又被当成新的本机修改再次上传。 */
+    suspend fun applyRemoteSync(values: JSONObject, remoteUpdatedAt: Long) {
+        store.edit { p ->
+            if (values.has("theme_mode")) {
+                values.optString("theme_mode").takeIf { it.isNotBlank() }?.let { p[KEY_THEME] = it }
+            }
+            if (values.has("notifications_enabled")) p[KEY_NOTIFY] = values.optBoolean("notifications_enabled", true)
+            if (values.has("dnd_enabled")) p[KEY_DND] = values.optBoolean("dnd_enabled", false)
+            if (values.has("message_sound_enabled")) p[KEY_MESSAGE_SOUND] = values.optBoolean("message_sound_enabled", true)
+            if (values.has("notification_preview_enabled")) {
+                p[KEY_NOTIFY_PREVIEW] = values.optBoolean("notification_preview_enabled", true)
+            }
+            if (values.has("vibration_enabled")) p[KEY_VIBRATION] = values.optBoolean("vibration_enabled", true)
+            if (values.has("care_mode")) p[KEY_CARE_MODE] = values.optBoolean("care_mode", false)
+            if (values.has("earpiece_mode")) p[KEY_EARPIECE] = values.optBoolean("earpiece_mode", true)
+            if (values.has("default_chat_background")) {
+                p[KEY_DEFAULT_CHAT_BG] = values.optInt("default_chat_background", 0).coerceIn(0, 5).toString()
+            }
+            if (values.has("allow_cleartext_http")) {
+                p[KEY_ALLOW_CLEARTEXT_HTTP] = values.optBoolean("allow_cleartext_http", false)
+            }
+            if (values.has("discovery_order")) p[KEY_DISCOVERY_ORDER] = values.optString("discovery_order")
+            if (values.has("discovery_hidden")) p[KEY_DISCOVERY_HIDDEN] = values.optString("discovery_hidden")
+            if (values.has("font_scale")) {
+                p[KEY_FONT_SCALE] = values.optDouble("font_scale", 1.0).toFloat().coerceIn(0.85f, 1.3f).toString()
+            }
+            p[KEY_SYNC_UPDATED_AT] = remoteUpdatedAt.coerceAtLeast(0L).toString()
+        }
+    }
+
+    suspend fun setAllowCleartextHttp(enabled: Boolean) {
+        store.edit { it[KEY_ALLOW_CLEARTEXT_HTTP] = enabled; it.touchSyncUpdatedAt() }
+    }
+    suspend fun setVibrationEnabled(enabled: Boolean) {
+        store.edit { it[KEY_VIBRATION] = enabled; it.touchSyncUpdatedAt() }
+    }
     suspend fun setSkippedUpdateBuild(build: Long) {
         store.edit { it[KEY_SKIPPED_UPDATE_BUILD] = build.coerceAtLeast(0L).toString() }
     }
-    suspend fun setCareMode(enabled: Boolean) { store.edit { it[KEY_CARE_MODE] = enabled } }
-    suspend fun setEarpieceMode(enabled: Boolean) { store.edit { it[KEY_EARPIECE] = enabled } }
+    suspend fun setCareMode(enabled: Boolean) {
+        store.edit { it[KEY_CARE_MODE] = enabled; it.touchSyncUpdatedAt() }
+    }
+    suspend fun setEarpieceMode(enabled: Boolean) {
+        store.edit { it[KEY_EARPIECE] = enabled; it.touchSyncUpdatedAt() }
+    }
     suspend fun setDefaultChatBackground(index: Int) {
-        store.edit { it[KEY_DEFAULT_CHAT_BG] = index.coerceIn(0, 5).toString() }
+        store.edit { it[KEY_DEFAULT_CHAT_BG] = index.coerceIn(0, 5).toString(); it.touchSyncUpdatedAt() }
     }
 
     val discoveryOrder: Flow<List<String>> = store.data.map { p ->
@@ -85,8 +159,12 @@ class SettingsStore @Inject constructor(
     val discoveryHidden: Flow<Set<String>> = store.data.map { p ->
         p[KEY_DISCOVERY_HIDDEN]?.split(",")?.filter { it.isNotBlank() }?.toSet().orEmpty()
     }
-    suspend fun setDiscoveryOrder(order: List<String>) { store.edit { it[KEY_DISCOVERY_ORDER] = order.joinToString(",") } }
-    suspend fun setDiscoveryHidden(hidden: Set<String>) { store.edit { it[KEY_DISCOVERY_HIDDEN] = hidden.joinToString(",") } }
+    suspend fun setDiscoveryOrder(order: List<String>) {
+        store.edit { it[KEY_DISCOVERY_ORDER] = order.joinToString(","); it.touchSyncUpdatedAt() }
+    }
+    suspend fun setDiscoveryHidden(hidden: Set<String>) {
+        store.edit { it[KEY_DISCOVERY_HIDDEN] = hidden.joinToString(","); it.touchSyncUpdatedAt() }
+    }
 
     suspend fun serverConfigOnce(): ServerConfig = serverConfig.first()
 
@@ -96,7 +174,7 @@ class SettingsStore @Inject constructor(
     }
 
     suspend fun setFontScale(value: Float) {
-        store.edit { it[KEY_FONT_SCALE] = value.coerceIn(0.85f, 1.3f).toString() }
+        store.edit { it[KEY_FONT_SCALE] = value.coerceIn(0.85f, 1.3f).toString(); it.touchSyncUpdatedAt() }
     }
 
     /** 本机已删除的会话（微信「删除该聊天」：列表里不再出现，新消息进来才回来） */
@@ -186,11 +264,21 @@ class SettingsStore @Inject constructor(
         }
     }
 
-    suspend fun setThemeMode(mode: String) { store.edit { it[KEY_THEME] = mode } }
-    suspend fun setNotificationsEnabled(enabled: Boolean) { store.edit { it[KEY_NOTIFY] = enabled } }
-    suspend fun setDndEnabled(enabled: Boolean) { store.edit { it[KEY_DND] = enabled } }
-    suspend fun setMessageSoundEnabled(enabled: Boolean) { store.edit { it[KEY_MESSAGE_SOUND] = enabled } }
-    suspend fun setNotificationPreviewEnabled(enabled: Boolean) { store.edit { it[KEY_NOTIFY_PREVIEW] = enabled } }
+    suspend fun setThemeMode(mode: String) {
+        store.edit { it[KEY_THEME] = mode; it.touchSyncUpdatedAt() }
+    }
+    suspend fun setNotificationsEnabled(enabled: Boolean) {
+        store.edit { it[KEY_NOTIFY] = enabled; it.touchSyncUpdatedAt() }
+    }
+    suspend fun setDndEnabled(enabled: Boolean) {
+        store.edit { it[KEY_DND] = enabled; it.touchSyncUpdatedAt() }
+    }
+    suspend fun setMessageSoundEnabled(enabled: Boolean) {
+        store.edit { it[KEY_MESSAGE_SOUND] = enabled; it.touchSyncUpdatedAt() }
+    }
+    suspend fun setNotificationPreviewEnabled(enabled: Boolean) {
+        store.edit { it[KEY_NOTIFY_PREVIEW] = enabled; it.touchSyncUpdatedAt() }
+    }
 
     fun cardPrefs(userID: String): Flow<CardPrefs> = store.data.map { p ->
         runCatching { JSONObject(p[cardKey(userID)] ?: "{}") }.getOrDefault(JSONObject()).let {
@@ -340,6 +428,8 @@ class SettingsStore @Inject constructor(
         private val KEY_DISCOVERY_HIDDEN = stringPreferencesKey("discovery_hidden")
         private val KEY_FONT_SCALE = stringPreferencesKey("font_scale")
         private val KEY_SKIPPED_UPDATE_BUILD = stringPreferencesKey("skipped_update_build")
+        private val KEY_SYNC_UPDATED_AT = stringPreferencesKey("settings_sync_updated_at")
+        private val KEY_SYNC_OWNER = stringPreferencesKey("settings_sync_owner")
         val DEFAULT_DISCOVERY_ORDER = listOf("calls", "miniapps", "moments", "circles", "services", "explore")
     }
 }

@@ -19,10 +19,16 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
+import org.json.JSONObject
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -66,6 +72,15 @@ class AuthRepository @Inject constructor(
     /** 会话代际：登出/被踢/失效恢复接管时 +1，用于作废仍在途的登录写回，避免旧会话把登录页顶掉。 */
     private val sessionEpoch = java.util.concurrent.atomic.AtomicLong(0)
 
+    /** 账号内设备事件（网页端登录 / 某端被退出）的数据载荷，供消息页即时刷新设备提示。 */
+    private val _deviceEvents = MutableSharedFlow<String>(extraBufferCapacity = 8)
+    val deviceEvents: SharedFlow<String> = _deviceEvents.asSharedFlow()
+
+    /** 设置同步：同一时刻只跑一次；记录已同步到的时间戳避免把拉取结果再回传成新修改。 */
+    private val settingsSyncMutex = Mutex()
+    @Volatile private var settingsSyncedUserID: String = ""
+    @Volatile private var lastSyncedSettingsAt: Long = -1L
+
     init {
         scope.launch {
             sdk.events.collect { event ->
@@ -78,11 +93,91 @@ class AuthRepository @Inject constructor(
                     }
                     is AimSdkEvent.User -> if (event.type == "im.user.self_updated") refreshSelf()
                     is AimSdkEvent.Rtc -> if (event.type == "rtc.token.expiring") Unit // LiveKit token refresh is owned by Core/Engine.
+                    is AimSdkEvent.BusinessMessage -> handleBusinessEvent(event.raw)
                     else -> Unit
                 }
             }
         }
+        // 本机设置发生变化后自动上传；拉取/上传完成后对齐时间戳，避免回环。
+        scope.launch {
+            settings.syncUpdatedAt.distinctUntilChanged().collectLatest { ts ->
+                if (ts <= 0) return@collectLatest
+                kotlinx.coroutines.delay(700)
+                val current = _state.value as? SessionState.SignedIn ?: return@collectLatest
+                if (ts <= lastSyncedSettingsAt) return@collectLatest
+                if (settingsSyncedUserID != current.user.userID) {
+                    ensureSettingsSynced()
+                    return@collectLatest
+                }
+                if (settings.syncUpdatedAtOnce() != ts) return@collectLatest
+                runCatching { pushSettings(current) }
+                    .onFailure { android.util.Log.w("AuthRepo", "settings auto upload failed uid=${current.user.userID} msg=${it.message}") }
+            }
+        }
+        // 断网期间修改或登录的设置，在网络恢复后补一次同步。
+        scope.launch {
+            NetworkStatus.online.collect { online ->
+                if (online) runCatching { ensureSettingsSynced() }
+            }
+        }
         scope.launch { bootstrap() }
+    }
+
+    private fun handleBusinessEvent(raw: String) {
+        val obj = runCatching { JSONObject(raw) }.getOrNull() ?: return
+        if (obj.optString("key") != "auth.device") return
+        val data = obj.optString("data")
+        if (data.isNotBlank()) _deviceEvents.tryEmit(data)
+    }
+
+    /**
+     * 登录后把 im_user.ex.settings 与本机设置对齐：
+     * - 云端有配置且不旧于本机：拉取并覆盖本机（换机/重装后无缝恢复）；
+     * - 云端为空或本机修改更新：上传本机配置。
+     * 同步失败不影响登录，等网络恢复或下次修改时重试。
+     */
+    private suspend fun ensureSettingsSynced() {
+        val current = _state.value as? SessionState.SignedIn ?: return
+        if (!NetworkStatus.online.value) return
+        settingsSyncMutex.withLock {
+            val cur = _state.value as? SessionState.SignedIn ?: return
+            val uid = cur.user.userID
+            val cfg = settings.serverConfigOnce()
+            runCatching {
+                val remote = authApi.getUserSettings(cfg.apiUrl, cur.session.token)
+                val remoteAt = remote.optLong("updated_at", 0L)
+                val values = remote.optJSONObject("values")
+                val localAt = settings.syncUpdatedAtOnce()
+                // 换账号登录时，本机 settings_sync_updated_at 属于上一个账号，不能拿它和当前账号云端比新旧。
+                val sameAccount = settings.syncOwnerOnce() == uid
+                if (remoteAt > 0 && values != null && (!sameAccount || remoteAt >= localAt)) {
+                    settings.applyRemoteSync(values, remoteAt)
+                    lastSyncedSettingsAt = remoteAt
+                    android.util.Log.i("AuthRepo", "settings pulled uid=$uid updatedAt=$remoteAt")
+                } else {
+                    val saved = authApi.saveUserSettings(cfg.apiUrl, cur.session.token, settings.syncSnapshot())
+                    val savedAt = saved.optLong("updated_at", System.currentTimeMillis())
+                    val latest = settings.syncUpdatedAtOnce()
+                    if (latest == localAt) settings.markSyncUpdatedAt(savedAt)
+                    lastSyncedSettingsAt = savedAt
+                    android.util.Log.i("AuthRepo", "settings uploaded uid=$uid updatedAt=$savedAt")
+                }
+                settings.markSyncOwner(uid)
+                settingsSyncedUserID = uid
+            }.onFailure {
+                android.util.Log.w("AuthRepo", "settings sync failed uid=$uid msg=${it.message}")
+            }
+        }
+    }
+
+    private suspend fun pushSettings(current: SessionState.SignedIn) {
+        val cfg = settings.serverConfigOnce()
+        val snapshotAt = settings.syncUpdatedAtOnce()
+        val saved = authApi.saveUserSettings(cfg.apiUrl, current.session.token, settings.syncSnapshot())
+        val savedAt = saved.optLong("updated_at", System.currentTimeMillis())
+        // 上传期间用户又改了设置：保留更新的本机时间戳，让下一轮上传新值。
+        if (settings.syncUpdatedAtOnce() == snapshotAt) settings.markSyncUpdatedAt(savedAt)
+        lastSyncedSettingsAt = savedAt
     }
 
     suspend fun bootstrap() {
@@ -241,7 +336,11 @@ class AuthRepository @Inject constructor(
         )
         vault.upsert(session, makeActive = true)
         vault.setLastHomeUser(user.userID)
+        settingsSyncedUserID = ""
+        lastSyncedSettingsAt = -1L
         _state.value = SessionState.SignedIn(user, session)
+        // 登录流程不等待设置同步；后台拉取云端配置或上传本机配置。
+        scope.launch { runCatching { ensureSettingsSynced() } }
         if (fetched == null && NetworkStatus.online.value) {
             scope.launch { runCatching { refreshSelf() } }
         }
@@ -343,6 +442,13 @@ class AuthRepository @Inject constructor(
             clearLocalLoginState("已退出全部设备")
         }
         revoked
+    }
+
+    /** 下线除当前手机外的其它设备，当前手机保持登录。 */
+    suspend fun logoutOtherDevices(): Result<Int> = runCatching {
+        val current = _state.value as? SessionState.SignedIn ?: throw AimError(AimError.AUTH, "未登录")
+        val cfg = settings.serverConfigOnce()
+        authApi.logoutOtherDevices(cfg.apiUrl, current.session.token)
     }
 
     // ------------------------------------------------------------- 扫码授权 ---
@@ -480,6 +586,8 @@ class AuthRepository @Inject constructor(
      * - 切回未登录状态（不再携带残留的已保存账号列表）。
      */
     private suspend fun clearLocalLoginState(message: String? = null) = withContext(NonCancellable) {
+        settingsSyncedUserID = ""
+        lastSyncedSettingsAt = -1L
         runCatching { AimVoicePlayer.reset() }
         vault.clear()
         runCatching { logto.signOut() }
@@ -539,6 +647,8 @@ class AuthRepository @Inject constructor(
     private suspend fun onKickedOffline() {
         val current = _state.value as? SessionState.SignedIn ?: return
         sessionEpoch.incrementAndGet()
+        settingsSyncedUserID = ""
+        lastSyncedSettingsAt = -1L
         runCatching { sdk.logout() }
         withContext(NonCancellable) {
             vault.remove(current.user.userID)
@@ -626,6 +736,8 @@ class AuthRepository @Inject constructor(
     /** 当前会话已不可恢复：丢弃失效的 SDK 客户端并回到登录页（绝不清理本地聊天数据库）。 */
     private suspend fun abandonSession(uid: String, message: String, keepSaved: Boolean) {
         sessionEpoch.incrementAndGet()
+        settingsSyncedUserID = ""
+        lastSyncedSettingsAt = -1L
         runCatching { sdk.resetForRelogin() }
         if (!keepSaved) {
             withContext(NonCancellable) {

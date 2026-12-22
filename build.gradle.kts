@@ -7,5 +7,5 @@ plugins {
     id("com.google.dagger.hilt.android") version "2.56.2" apply false
 }
 
-extra["aimVersionName"] = "27.0.0-beta"
+extra["aimVersionName"] = "27.0.1-beta"
 extra["aimVersionCode"] = 1

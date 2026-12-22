@@ -136,6 +136,24 @@ class AimAuthApi @Inject constructor(
         data.optInt("revoked_sessions", 0)
     }
 
+    /** 下线除当前手机外的其它设备，当前手机保持登录；返回被撤销的设备数。 */
+    suspend fun logoutOtherDevices(apiUrl: String, accessToken: String): Int = withContext(Dispatchers.IO) {
+        val data = request(endpoint(apiUrl, "/auth/devices/revoke-others"), "POST", JSONObject(), bearer = accessToken)
+        data.optInt("revoked_devices", 0)
+    }
+
+    /** 读取服务端保存的用户设置（im_user.ex.settings）：{version, updated_at, values}。 */
+    suspend fun getUserSettings(apiUrl: String, accessToken: String): JSONObject = withContext(Dispatchers.IO) {
+        request(endpoint(apiUrl, "/auth/settings"), "GET", null, bearer = accessToken)
+    }
+
+    /** 上传本机设置到服务端并返回服务端文档（含统一 generated updated_at）。 */
+    suspend fun saveUserSettings(apiUrl: String, accessToken: String, values: JSONObject): JSONObject =
+        withContext(Dispatchers.IO) {
+            val body = JSONObject().put("values", values)
+            request(endpoint(apiUrl, "/auth/settings"), "POST", body, bearer = accessToken)
+        }
+
     private fun endpoint(apiUrl: String, path: String): String = apiUrl.trimEnd('/') + path
 
     private fun request(url: String, method: String, body: JSONObject?, bearer: String?): JSONObject {
