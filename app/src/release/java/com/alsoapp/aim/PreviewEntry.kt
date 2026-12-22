@@ -1,4 +1,4 @@
-package com.alsoapp.im
+package com.alsoapp.aim
 
 import androidx.compose.runtime.Composable
 

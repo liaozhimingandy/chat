@@ -69,7 +69,7 @@ import java.io.File
  *
  * - 名称取自 `@string/app_name`，由构建环境决定（测试环境「AIM测试版」/ 生产环境「AIM」）；
  * - 背景图替换方式（运维不需要重新编译）：
- *   1. 首选 `Android/data/com.alsoapp.im/files/login/login_bg.jpg`（或 .png / .webp），
+ *   1. 首选 `Android/data/com.alsoapp.aim/files/login/login_bg.jpg`（或 .png / .webp），
  *      adb push 或文件管理器放进去即可，重新进入登录页就生效；
  *   2. 其次 `data/data` 内部目录同名文件（系统级运维可写入）；
  *   3. 都没有时使用随包内置的 `login_bg_default.jpg`；

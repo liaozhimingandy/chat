@@ -1,4 +1,4 @@
-package com.alsoapp.im
+package com.alsoapp.aim
 
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize

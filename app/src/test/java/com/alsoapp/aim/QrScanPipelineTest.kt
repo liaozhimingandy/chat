@@ -1,4 +1,4 @@
-package com.alsoapp.im
+package com.alsoapp.aim
 
 import com.google.zxing.BarcodeFormat
 import com.google.zxing.DecodeHintType

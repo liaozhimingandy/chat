@@ -61,10 +61,10 @@ val aimUpdateUrl: String = System.getenv("AIM_UPDATE_URL")?.trim()
     ?: "https://www.alsoapp.com/static/im/update.json"
 
 android {
-    namespace = "com.alsoapp.im"
+    namespace = "com.alsoapp.aim"
     compileSdk = 36
     defaultConfig {
-        applicationId = "com.alsoapp.im"
+        applicationId = "com.alsoapp.aim"
         minSdk = 24
         targetSdk = 34
         versionCode = (rootProject.extra["aimVersionCode"] as Int)

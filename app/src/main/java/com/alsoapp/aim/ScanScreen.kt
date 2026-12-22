@@ -1,4 +1,4 @@
-package com.alsoapp.im
+package com.alsoapp.aim
 
 import android.Manifest
 import android.content.Context

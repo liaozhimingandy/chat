@@ -1,4 +1,4 @@
-package com.alsoapp.im
+package com.alsoapp.aim
 
 import android.app.NotificationManager
 import android.content.Context

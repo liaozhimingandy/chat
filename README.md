@@ -2,7 +2,7 @@
 
 基于 AIM Android AAR 与 AIM Server 构建的**原生 Android IM 客户端**：Kotlin + Jetpack Compose + Material 3 + Hilt 多模块工程，不使用 WebView / H5 / React Native / Flutter 套壳。
 
-- 包名：`com.alsoapp.im`
+- 包名：`com.alsoapp.aim`
 - 版本：`26.12-beta (versionCode 1)`
 - 构建：Gradle 8.9 + AGP 8.7.3 + Kotlin 2.2.10 + KSP 2.2.10-2.0.2 + Hilt 2.56.2
 - SDK：`core/aim-sdk` 集成用户提供的 `aim-sdk-release.aar`（构建 `b9d55e5`，内置 LiveKit Android 2.4.0）

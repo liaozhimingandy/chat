@@ -1,4 +1,4 @@
-package com.alsoapp.im
+package com.alsoapp.aim
 
 import android.content.Intent
 import android.os.Build
@@ -207,7 +207,7 @@ fun AimApp(
                     // 登录页上点《用户协议》/《隐私政策》：整页切到条款页，返回即回登录页
                     var legalDoc by remember { mutableStateOf(0) }
                     AuthScreen(
-                        appName = androidx.compose.ui.res.stringResource(com.alsoapp.im.R.string.app_name),
+                        appName = androidx.compose.ui.res.stringResource(com.alsoapp.aim.R.string.app_name),
                         allowEndpointEdit = BuildConfig.AIM_ALLOW_ENDPOINT_EDIT,
                         onOpenTerms = { legalDoc = 1 },
                         onOpenPrivacy = { legalDoc = 2 },

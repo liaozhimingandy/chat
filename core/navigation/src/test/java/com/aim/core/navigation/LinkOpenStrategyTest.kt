@@ -45,7 +45,7 @@ class LinkOpenStrategyTest {
     fun `script and local file schemes are blocked`() {
         listOf(
             "javascript:alert(1)",
-            "file:///data/data/com.alsoapp.im/databases/aim.db",
+            "file:///data/data/com.alsoapp.aim/databases/aim.db",
             "content://com.android.providers.media.documents/document/1",
             "data:text/html;base64,PHNjcmlwdD4=",
             "about:blank",

@@ -5,7 +5,7 @@
     ],
     "target": {
       "namespace": "android_app",
-      "package_name": "com.alsoapp.im",
+      "package_name": "com.alsoapp.aim",
       "sha256_cert_fingerprints": [
         "REPLACE_WITH_RELEASE_CERT_SHA256"
       ]

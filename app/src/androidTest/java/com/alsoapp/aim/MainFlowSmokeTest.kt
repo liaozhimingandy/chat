@@ -1,4 +1,4 @@
-package com.alsoapp.im
+package com.alsoapp.aim
 
 import android.util.Log
 import androidx.compose.ui.semantics.SemanticsProperties
