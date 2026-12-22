@@ -87,6 +87,8 @@ fun CaptureScreen(
     val controller = remember { CaptureCameraController(context) }
     val mainHandler = remember { Handler(Looper.getMainLooper()) }
     var surfaceHolder by remember { mutableStateOf<SurfaceHolder?>(null) }
+    var surfaceReady by remember { mutableStateOf(false) }
+    var previewing by remember { mutableStateOf(false) }
     var isBack by remember { mutableStateOf(true) }
     val isBackState = rememberUpdatedState(isBack)
     var torch by remember { mutableStateOf(false) }
@@ -138,17 +140,19 @@ fun CaptureScreen(
     fun openCamera(back: Boolean) {
         val h = surfaceHolder ?: return
         error = null
+        previewing = false
         controller.open(
             holder = h,
             back = back,
-            onReady = { mainHandler.post { torch = controller.torchOn } },
-            onError = { msg -> mainHandler.post { error = msg } },
+            onReady = { mainHandler.post { previewing = true; torch = controller.torchOn } },
+            onError = { msg -> mainHandler.post { previewing = false; error = msg } },
         )
     }
 
-    // 权限授予后再打开相机（首次进入会先弹系统权限框）
-    LaunchedEffect(cameraGranted, surfaceHolder) {
-        if (cameraGranted && surfaceHolder != null) openCamera(isBack)
+    // 等 SurfaceView 真正完成 surfaceChanged（拿到有效宽高）后再打开相机并启动预览；
+    // 只在 surfaceCreated 里 setPreviewDisplay/startPreview 在部分机型上会出现黑屏、拍照/录像失败。
+    LaunchedEffect(cameraGranted, surfaceReady, surfaceHolder, isBack) {
+        if (cameraGranted && surfaceReady && surfaceHolder != null) openCamera(isBack)
     }
 
     fun shootPhoto() {
@@ -207,6 +211,7 @@ fun CaptureScreen(
         )
     }
 
+    val previewingRef = rememberUpdatedState(previewing)
     val shootRef = rememberUpdatedState<() -> Unit> { shootPhoto() }
     val startRef = rememberUpdatedState<() -> Unit> { startVideo() }
     val stopRef = rememberUpdatedState<() -> Unit> { stopVideo() }
@@ -222,10 +227,17 @@ fun CaptureScreen(
                             surfaceHolder = h
                         }
 
-                        override fun surfaceChanged(h: SurfaceHolder, format: Int, width: Int, height: Int) = Unit
+                        override fun surfaceChanged(h: SurfaceHolder, format: Int, width: Int, height: Int) {
+                            if (width > 0 && height > 0) {
+                                surfaceHolder = h
+                                surfaceReady = true
+                            }
+                        }
 
                         override fun surfaceDestroyed(h: SurfaceHolder) {
+                            surfaceReady = false
                             surfaceHolder = null
+                            previewing = false
                             controller.closeCamera()
                         }
                     })
@@ -284,7 +296,7 @@ fun CaptureScreen(
                             val next = !isBack
                             isBack = next
                             torch = false
-                            openCamera(next)
+                            // isBack 变化会触发 LaunchedEffect 重新打开对应摄像头
                         }
                     },
                     enabled = !recording && !busy,
@@ -300,6 +312,18 @@ fun CaptureScreen(
                 Modifier.align(Alignment.Center).size(230.dp)
                     .border(1.5.dp, Color.White.copy(alpha = 0.45f), androidx.compose.foundation.shape.RoundedCornerShape(16.dp)),
             )
+        }
+
+        // 相机尚未就绪时明确提示，避免用户只看到一片黑不知道发生了什么
+        if (cameraGranted && !previewing && error == null) {
+            Column(
+                modifier = Modifier.align(Alignment.Center),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                CircularProgressIndicator(color = Color.White, strokeWidth = 3.dp, modifier = Modifier.size(32.dp))
+                Spacer(Modifier.height(12.dp))
+                Text("正在打开相机…", color = Color.White.copy(alpha = 0.85f), style = MaterialTheme.typography.bodyMedium)
+            }
         }
 
         Column(
@@ -339,6 +363,10 @@ fun CaptureScreen(
                             val pressedAt = SystemClock.elapsedRealtime()
                             val up = withTimeoutOrNull(LONG_PRESS_MS) { waitForUpOrCancellation() }
                             val isLongPress = up == null && SystemClock.elapsedRealtime() - pressedAt >= LONG_PRESS_MS - 30
+                            if (!previewingRef.value) {
+                                error = "相机正在启动，请稍候"
+                                return@awaitEachGesture
+                            }
                             if (isLongPress) {
                                 startRef.value()
                                 // 等用户松手（或手势被取消）后停止录像并发送
@@ -405,44 +433,63 @@ private class CaptureCameraController(private val context: Context) {
 
     fun open(holder: SurfaceHolder, back: Boolean, onReady: () -> Unit, onError: (String) -> Unit) {
         handler.post {
-            try {
-                releaseCameraOnly()
-                val desiredFacing = if (back) Camera.CameraInfo.CAMERA_FACING_BACK else Camera.CameraInfo.CAMERA_FACING_FRONT
-                val (id, info) = findCamera(desiredFacing)
-                val cam = Camera.open(id)
-                camera = cam
-                cameraId = id
-                facing = info.facing
-                sensorOrientation = info.orientation
-                val params = cam.parameters
-                val dm = context.resources.displayMetrics
-                val size = choosePreviewSize(params.supportedPreviewSizes.orEmpty(), dm.widthPixels, dm.heightPixels)
-                if (size != null) {
-                    previewWidth = size.width
-                    previewHeight = size.height
-                    params.setPreviewSize(size.width, size.height)
-                }
-                runCatching {
-                    params.focusMode = if (params.supportedFocusModes?.contains(Camera.Parameters.FOCUS_MODE_CONTINUOUS_PICTURE) == true) {
-                        Camera.Parameters.FOCUS_MODE_CONTINUOUS_PICTURE
-                    } else Camera.Parameters.FOCUS_MODE_AUTO
-                }
-                runCatching {
+            releaseCameraOnly()
+            val desiredFacing = if (back) Camera.CameraInfo.CAMERA_FACING_BACK else Camera.CameraInfo.CAMERA_FACING_FRONT
+            val candidates = cameraCandidates(desiredFacing)
+            if (candidates.isEmpty()) {
+                mainHandler.post { onError("打开相机失败：未检测到摄像头") }
+                return@post
+            }
+            var lastError: Throwable? = null
+            // 依次尝试摄像头：部分机型主摄 id 不是 0，或某个 id 被系统/其他应用占用，逐个回退。
+            for (id in candidates) {
+                var cam: Camera? = null
+                try {
+                    val info = Camera.CameraInfo()
+                    Camera.getCameraInfo(id, info)
+                    cam = Camera.open(id)
+                    val params = cam.parameters
+                    val dm = context.resources.displayMetrics
+                    val size = choosePreviewSize(params.supportedPreviewSizes.orEmpty(), dm.widthPixels, dm.heightPixels)
+                    if (size != null) {
+                        previewWidth = size.width
+                        previewHeight = size.height
+                        params.setPreviewSize(size.width, size.height)
+                    }
+                    runCatching {
+                        params.focusMode = if (params.supportedFocusModes?.contains(Camera.Parameters.FOCUS_MODE_CONTINUOUS_PICTURE) == true) {
+                            Camera.Parameters.FOCUS_MODE_CONTINUOUS_PICTURE
+                        } else Camera.Parameters.FOCUS_MODE_AUTO
+                    }
                     val display = if (info.facing == Camera.CameraInfo.CAMERA_FACING_FRONT) {
                         (360 - info.orientation) % 360
                     } else info.orientation
-                    cam.setDisplayOrientation(display)
+                    runCatching { cam.setDisplayOrientation(display) }
+                    // 让 JPEG 按当前方向写入旋转信息，避免竖屏拍出的照片横着。
+                    runCatching { params.setRotation(display) }
+                    if (torch) runCatching {
+                        params.flashMode = Camera.Parameters.FLASH_MODE_TORCH
+                    }
+                    cam.parameters = params
+                    cam.setPreviewDisplay(holder)
+                    cam.startPreview()
+                    camera = cam
+                    cameraId = id
+                    facing = info.facing
+                    sensorOrientation = info.orientation
+                    mainHandler.post { onReady() }
+                    return@post
+                } catch (t: Throwable) {
+                    lastError = t
+                    if (cam != null) {
+                        runCatching { cam.setPreviewCallback(null) }
+                        runCatching { cam.stopPreview() }
+                        runCatching { cam.release() }
+                    }
+                    camera = null
                 }
-                if (torch) runCatching {
-                    params.flashMode = Camera.Parameters.FLASH_MODE_TORCH
-                }
-                cam.parameters = params
-                cam.setPreviewDisplay(holder)
-                cam.startPreview()
-                mainHandler.post { onReady() }
-            } catch (t: Throwable) {
-                mainHandler.post { onError("打开相机失败：${t.message ?: "设备不支持或权限被拒绝"}") }
             }
+            mainHandler.post { onError("打开相机失败：${lastError?.message ?: "设备不支持或权限被拒绝"}") }
         }
     }
 
@@ -490,11 +537,13 @@ private class CaptureCameraController(private val context: Context) {
                         FileOutputStream(file).use { it.write(data) }
                         file.length() > 0
                     }.getOrDefault(false)
-                    handler.post { runCatching { cam.startPreview() } }
-                    mainHandler.post {
-                        if (saved) onPhoto(file) else {
-                            file.delete()
-                            onError("保存照片失败，请检查存储空间")
+                    handler.post {
+                        if (!recording) runCatching { cam.startPreview() }
+                        mainHandler.post {
+                            if (saved) onPhoto(file) else {
+                                file.delete()
+                                onError("保存照片失败，请检查存储空间")
+                            }
                         }
                     }
                 })
@@ -511,11 +560,15 @@ private class CaptureCameraController(private val context: Context) {
                 mainHandler.post { onError("相机未准备好，请稍后重试") }
                 return@post
             }
-            if (recording) return@post
+            if (recording) {
+                mainHandler.post { onError("正在录像中") }
+                return@post
+            }
+            var rec: MediaRecorder? = null
             try {
                 cam.unlock()
                 val file = newCameraFile("video_", ".mp4")
-                val rec = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S) MediaRecorder(context) else @Suppress("DEPRECATION") MediaRecorder()
+                rec = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S) MediaRecorder(context) else @Suppress("DEPRECATION") MediaRecorder()
                 rec.setCamera(cam)
                 if (withAudio) rec.setAudioSource(MediaRecorder.AudioSource.MIC)
                 rec.setVideoSource(MediaRecorder.VideoSource.CAMERA)
@@ -530,7 +583,7 @@ private class CaptureCameraController(private val context: Context) {
                     null
                 }
                 val videoSize: Pair<Int, Int> = profile?.let { p: CamcorderProfile -> Pair(p.videoFrameWidth, p.videoFrameHeight) }
-                    ?: chooseVideoSize(cam.parameters.supportedVideoSizes.orEmpty()) ?: Pair(720, 1280)
+                    ?: chooseVideoSize(cam.parameters.supportedVideoSizes.orEmpty()) ?: Pair(640, 480)
                 val frameRate = profile?.videoFrameRate?.takeIf { it > 0 } ?: 30
                 rec.setVideoSize(videoSize.first, videoSize.second)
                 runCatching { rec.setVideoFrameRate(frameRate) }
@@ -553,11 +606,12 @@ private class CaptureCameraController(private val context: Context) {
                 recordingStartedAt = SystemClock.elapsedRealtime()
                 mainHandler.post { onStarted() }
             } catch (t: Throwable) {
-                runCatching { recorder?.release() }
+                runCatching { rec?.reset() }
+                runCatching { rec?.release() }
                 recorder = null
                 runCatching { cam.lock() }
                 runCatching { cam.startPreview() }
-                mainHandler.post { onError("录像失败：${t.message ?: "设备不支持录像"}") }
+                mainHandler.post { onError("录像失败：${t.javaClass.simpleName}${t.message?.let { "：$it" } ?: ""}") }
             }
         }
     }
@@ -624,17 +678,17 @@ private class CaptureCameraController(private val context: Context) {
         return File(dir, "${prefix}${System.currentTimeMillis()}$suffix")
     }
 
-    private fun findCamera(desiredFacing: Int): Pair<Int, Camera.CameraInfo> {
-        val count = Camera.getNumberOfCameras()
-        var fallback: Pair<Int, Camera.CameraInfo>? = null
+    private fun cameraCandidates(desiredFacing: Int): List<Int> {
+        val count = runCatching { Camera.getNumberOfCameras() }.getOrDefault(0)
+        if (count <= 0) return listOf(0)
+        val preferred = mutableListOf<Int>()
+        val fallback = mutableListOf<Int>()
         for (i in 0 until count) {
             val info = Camera.CameraInfo()
-            runCatching { Camera.getCameraInfo(i, info) }.onSuccess {
-                if (info.facing == desiredFacing) return i to info
-                if (fallback == null) fallback = i to info
-            }
+            val ok = runCatching { Camera.getCameraInfo(i, info) }.isSuccess
+            if (ok && info.facing == desiredFacing) preferred += i else fallback += i
         }
-        return fallback ?: (0 to Camera.CameraInfo().apply { facing = Camera.CameraInfo.CAMERA_FACING_BACK })
+        return preferred + fallback
     }
 
     private fun choosePreviewSize(sizes: List<Camera.Size>, viewWidth: Int, viewHeight: Int): Camera.Size? {
@@ -656,9 +710,12 @@ private class CaptureCameraController(private val context: Context) {
 
     private fun chooseVideoSize(sizes: List<Camera.Size>): Pair<Int, Int>? {
         if (sizes.isEmpty()) return null
+        // Camera1 的 supportedVideoSizes 是横向（width >= height）尺寸，按横向传给 MediaRecorder，
+        // 竖屏方向通过 setOrientationHint 写入；不要把宽高对调，否则部分机型 prepare 直接失败。
         val cap = sizes.filter { it.width * it.height <= 1280 * 720 }.ifEmpty { sizes }
-        // 竖屏录制：选择短边更接近 720 且总像素适中的视频尺寸
-        val chosen = cap.maxByOrNull { it.width * it.height } ?: return null
-        return if (chosen.width >= chosen.height) chosen.height to chosen.width else chosen.width to chosen.height
+        val chosen = cap.filter { it.width >= it.height }.maxByOrNull { it.width * it.height }
+            ?: cap.maxByOrNull { it.width * it.height }
+            ?: return null
+        return maxOf(chosen.width, chosen.height) to minOf(chosen.width, chosen.height)
     }
 }

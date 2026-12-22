@@ -1,3 +1,6 @@
+import java.io.FileInputStream
+import java.util.Properties
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
@@ -5,6 +8,24 @@ plugins {
     id("com.google.devtools.ksp")
     id("com.google.dagger.hilt.android")
 }
+
+/**
+ * 发布签名通过环境变量或根目录 keystore.properties 注入，密钥不进仓库：
+ *   ANDROID_KEYSTORE_FILE / storeFile
+ *   ANDROID_KEYSTORE_PASSWORD / storePassword
+ *   ANDROID_KEY_ALIAS / keyAlias
+ *   ANDROID_KEY_PASSWORD / keyPassword
+ * 未注入时 release 回退到 debug 签名，方便 CI 每次产出可安装包；正式上架必须注入发布证书。
+ */
+val keystoreProps = Properties().apply {
+    val f = rootProject.file("keystore.properties")
+    if (f.isFile) FileInputStream(f).use { load(it) }
+}
+fun signingValue(propKey: String, envKey: String): String? =
+    (System.getenv(envKey) ?: keystoreProps.getProperty(propKey))?.trim()?.takeIf { it.isNotEmpty() }
+
+val releaseKeystorePath = signingValue("storeFile", "ANDROID_KEYSTORE_FILE")
+val hasReleaseKeystore = releaseKeystorePath != null && rootProject.file(releaseKeystorePath).isFile
 
 /**
  * App 显示名称按构建环境区分，运维只需要改这两个 UTF-8 文本文件后重新构建：
@@ -45,6 +66,16 @@ android {
             abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64")
         }
     }
+    signingConfigs {
+        if (hasReleaseKeystore) {
+            create("release") {
+                storeFile = rootProject.file(releaseKeystorePath!!)
+                storePassword = signingValue("storePassword", "ANDROID_KEYSTORE_PASSWORD")
+                keyAlias = signingValue("keyAlias", "ANDROID_KEY_ALIAS")
+                keyPassword = signingValue("keyPassword", "ANDROID_KEY_PASSWORD")
+            }
+        }
+    }
     buildTypes {
         debug {
             isMinifyEnabled = false
@@ -63,6 +94,12 @@ android {
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+            signingConfig = if (hasReleaseKeystore) {
+                signingConfigs.getByName("release")
+            } else {
+                logger.warn("未注入发布证书（ANDROID_KEYSTORE_FILE / keystore.properties），release 暂用 debug 签名；仅用于内测，正式发布请配置证书。")
+                signingConfigs.getByName("debug")
+            }
         }
     }
     compileOptions {
