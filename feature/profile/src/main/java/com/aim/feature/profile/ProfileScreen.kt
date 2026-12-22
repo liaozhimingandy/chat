@@ -1,6 +1,7 @@
 package com.aim.feature.profile
 
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -15,6 +16,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Call
 import androidx.compose.material.icons.rounded.ChevronRight
+import androidx.compose.material.icons.rounded.QrCode2
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -32,6 +34,7 @@ import com.aim.core.design.components.AimAvatar
 import com.aim.core.design.components.AimSectionCard
 import com.aim.core.design.components.AimSettingItem
 import com.aim.core.design.components.AimSettingsGroup
+import com.aim.core.design.components.AimSettingsRow
 import com.aim.core.sdk.SessionState
 
 @Composable
@@ -67,6 +70,19 @@ fun ProfileScreen(
                 }
                 Icon(Icons.Rounded.ChevronRight, contentDescription = "个人资料", tint = MaterialTheme.colorScheme.onSurfaceVariant)
             }
+            Spacer(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 6.dp)
+                    .height(1.dp)
+                    .background(MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
+            )
+            AimSettingsRow(
+                icon = Icons.Rounded.QrCode2,
+                title = "我的二维码",
+                subtitle = "扫描二维码添加我为好友",
+                onClick = onOpenMyQr,
+            )
         }
 
         AimSettingsGroup(

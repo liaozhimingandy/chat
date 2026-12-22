@@ -11,6 +11,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.PersonSearch
+import androidx.compose.material.icons.rounded.QrCodeScanner
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -26,6 +27,7 @@ import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import com.aim.core.design.components.AimLoading
 import com.aim.core.design.components.AimPrimaryButton
+import com.aim.core.design.components.AimSecondaryButton
 import com.aim.core.design.components.AimSectionCard
 import com.aim.core.design.components.AimTextField
 import com.aim.core.design.components.AimTopBar
@@ -40,6 +42,7 @@ import com.aim.core.design.components.AimTopBar
 fun AddFriendScreen(
     onBack: () -> Unit,
     onOpenUser: (String) -> Unit,
+    onOpenScan: () -> Unit = {},
     viewModel: ContactsViewModel = hiltViewModel(),
 ) {
     val s by viewModel.state.collectAsState()
@@ -76,6 +79,20 @@ fun AddFriendScreen(
                     modifier = Modifier.fillMaxWidth(),
                     icon = Icons.Rounded.PersonSearch,
                     enabled = input.isNotBlank() && !s.lookupBusy,
+                )
+            }
+            AimSectionCard(title = "扫一扫") {
+                Text(
+                    text = "扫描对方或群聊的 AIM 二维码，也可以从相册选择二维码图片。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Spacer(Modifier.height(10.dp))
+                AimSecondaryButton(
+                    text = "扫描二维码",
+                    onClick = onOpenScan,
+                    modifier = Modifier.fillMaxWidth(),
+                    icon = Icons.Rounded.QrCodeScanner,
                 )
             }
             if (s.lookupBusy) AimLoading("正在查询…")

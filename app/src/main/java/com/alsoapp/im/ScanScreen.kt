@@ -62,8 +62,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
-import com.aim.core.common.QrParseResult
-import com.aim.core.common.QrProtocol
+import com.aim.feature.qr.util.InviteParseResult
+import com.aim.feature.qr.util.InviteQrParser
 import com.google.zxing.BarcodeFormat
 import com.google.zxing.BinaryBitmap
 import com.google.zxing.DecodeHintType
@@ -79,11 +79,11 @@ import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 
 /**
- * Real camera QR scanner backed by ZXing core and the platform camera preview.
- * Every scan must pass QrProtocol validation and, for AIM payloads, server-side resolution.
- * Legacy `aim://user/<id>` / `aim://group/<id>` payloads are rejected as unsafe, and because the
- * current AIM SDK/Server exposes no QR resolve API, valid protocol tokens are blocked with a
- * clear notice instead of jumping directly to a user or group.
+ * 真实相机扫码：使用项目已有的 Camera + ZXing 解码链路，不重复引入相机框架。
+ * 扫描结果分两类：
+ * 1. 网页/桌面端登录二维码（aim://login?ticket=...）：进入登录确认页；
+ * 2. AIM 邀请链接/Token：本地严格校验后进入统一邀请预览页，再由 SDK ResolveInvite 确认资料，
+ *    用户确认前不会自动添加好友或入群。
  */
 @Suppress("UNUSED_PARAMETER")
 @Composable
@@ -92,6 +92,7 @@ fun ScanScreen(
     onOpenUser: (String) -> Unit,
     onOpenGroup: (String) -> Unit,
     onLoginTicket: (String) -> Unit = {},
+    onOpenInvite: (String) -> Unit = {},
 ) {
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
@@ -243,40 +244,32 @@ fun ScanScreen(
         }
     }
 
-    result?.takeIf { loginTicket.isNullOrBlank() }?.let { text ->
-        val parsed = remember(text) { QrProtocol.parse(text) }
+    val inviteResult = remember(result) {
+        result?.takeIf { loginTicket.isNullOrBlank() }?.let { InviteQrParser.parse(it) }
+    }
+    LaunchedEffect(inviteResult) {
+        val parsed = inviteResult
+        if (parsed is InviteParseResult.Valid && !navigating) {
+            navigating = true
+            error = null
+            onOpenInvite(parsed.canonicalUrl)
+        }
+    }
+
+    result?.takeIf { loginTicket.isNullOrBlank() && inviteResult !is InviteParseResult.Valid }?.let { text ->
+        val reason = (inviteResult as? InviteParseResult.Invalid)?.reason ?: "不是 AIM 邀请二维码"
         AlertDialog(
             onDismissRequest = { result = null },
-            title = {
-                Text(
-                    when (parsed) {
-                        is QrParseResult.Valid -> if (parsed.type == com.aim.core.common.QrType.USER) "个人二维码" else "群聊二维码"
-                        is QrParseResult.Invalid -> "无法识别二维码"
-                    },
-                )
-            },
+            title = { Text("无法识别二维码") },
             text = {
                 Column {
-                    when (parsed) {
-                        is QrParseResult.Valid -> {
-                            Text("二维码协议格式有效（v${parsed.version}），但服务端尚未提供二维码解析与验证接口，无法安全确认真实用户或群资料，已阻止直接跳转。", style = MaterialTheme.typography.bodyMedium)
-                            Text(
-                                "需要 Server 提供 POST /qr/resolve（校验随机标识、签名、有效期、撤销状态并返回真实资料/关系）后才能继续。",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.padding(top = 8.dp),
-                            )
-                        }
-                        is QrParseResult.Invalid -> {
-                            Text(parsed.reason, style = MaterialTheme.typography.bodyMedium)
-                            Text(
-                                "为避免伪造或绕过好友/群权限，客户端不会仅凭二维码内容直接添加好友或加入群聊。",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.padding(top = 8.dp),
-                            )
-                        }
-                    }
+                    Text(reason, style = MaterialTheme.typography.bodyMedium)
+                    Text(
+                        "目前支持扫描 AIM 个人二维码、群二维码，或网页/桌面端的登录二维码。为避免伪造或绕过权限，客户端不会仅凭普通二维码内容直接添加好友或加入群聊。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(top = 8.dp),
+                    )
                 }
             },
             confirmButton = {

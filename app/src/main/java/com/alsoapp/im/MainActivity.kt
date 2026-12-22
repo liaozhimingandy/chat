@@ -117,6 +117,7 @@ data class NotificationLaunch(
     val accountID: String = "",
     val conversationID: String = "",
     val openCall: Boolean = false,
+    val inviteUrl: String = "",
 )
 
 @AndroidEntryPoint
@@ -141,6 +142,7 @@ class MainActivity : ComponentActivity() {
                     accountID = it.getStringExtra(NotificationHelper.EXTRA_ACCOUNT_ID).orEmpty(),
                     conversationID = it.getStringExtra(NotificationHelper.EXTRA_CONVERSATION_ID).orEmpty(),
                     openCall = it.getBooleanExtra("openCall", false),
+                    inviteUrl = inviteUrlFrom(it),
                 )
             }
             AimApp(
@@ -156,6 +158,12 @@ class MainActivity : ComponentActivity() {
         setIntent(Intent(intent).apply { action = null })
         intentState.value = intent
         intentToken.intValue += 1
+    }
+
+    private fun inviteUrlFrom(rawIntent: Intent?): String {
+        val data = rawIntent?.data?.toString().orEmpty()
+        if (data.isBlank()) return ""
+        return (com.aim.feature.qr.util.InviteQrParser.parse(data) as? com.aim.feature.qr.util.InviteParseResult.Valid)?.canonicalUrl.orEmpty()
     }
 
     /** Accept action from an incoming-call notification: wait for session restore, then use real SDK. */
@@ -323,6 +331,11 @@ private fun MainNavigation(
             consumedLaunchToken = launch.token
             return@LaunchedEffect
         }
+        if (launch.inviteUrl.isNotBlank()) {
+            consumedLaunchToken = launch.token
+            navController.navigate("invite?url=${android.net.Uri.encode(launch.inviteUrl)}") { launchSingleTop = true }
+            return@LaunchedEffect
+        }
         if (launch.conversationID.isNotBlank()) {
             consumedLaunchToken = launch.token
             navController.navigate("chat/${launch.conversationID}") { launchSingleTop = true }
@@ -361,6 +374,7 @@ private fun MainNavigation(
                 AddFriendScreen(
                     onBack = { navController.popBackStack() },
                     onOpenUser = { userID -> navController.navigate("contact/$userID") },
+                    onOpenScan = { navController.navigate("scan") },
                 )
             }
             composable("scan") {
@@ -369,6 +383,9 @@ private fun MainNavigation(
                     onOpenUser = { userID -> navController.navigate("contact/$userID") },
                     onOpenGroup = { groupID -> navController.navigate("group/$groupID") },
                     onLoginTicket = { ticket -> navController.navigate("login/scan?ticket=${android.net.Uri.encode(ticket)}") },
+                    onOpenInvite = { inviteUrl ->
+                        navController.navigate("invite?url=${android.net.Uri.encode(inviteUrl)}")
+                    },
                 )
             }
             composable("settings/account/devices") {
@@ -420,7 +437,7 @@ private fun MainNavigation(
                 )
             }
             composable("profile/qr") {
-                ProfileQrScreen(onBack = { navController.popBackStack() }, onOpenScan = { navController.navigate("scan") })
+                com.aim.feature.qr.ui.MyQRCodeScreen(onBack = { navController.popBackStack() })
             }
             composable("settings/general") {
                 GeneralSettingsScreen(
@@ -557,11 +574,18 @@ private fun MainNavigation(
             composable(
                 route = "group/{groupID}/qr",
                 arguments = listOf(navArgument("groupID") { type = NavType.StringType }),
-            ) { entry ->
-                GroupQrScreen(
-                    groupID = entry.arguments?.getString("groupID").orEmpty(),
+            ) {
+                com.aim.feature.qr.ui.GroupQRCodeScreen(onBack = { navController.popBackStack() })
+            }
+            composable(
+                route = "invite?url={url}",
+                arguments = listOf(navArgument("url") { type = NavType.StringType; defaultValue = "" }),
+            ) {
+                com.aim.feature.qr.ui.QRInvitePreviewScreen(
                     onBack = { navController.popBackStack() },
-                    onOpenScan = { navController.navigate("scan") },
+                    onOpenGroupChat = { groupID ->
+                        navController.navigate("chat/${com.aim.core.model.ConversationIds.group(groupID)}") { launchSingleTop = true }
+                    },
                 )
             }
             composable("search") {

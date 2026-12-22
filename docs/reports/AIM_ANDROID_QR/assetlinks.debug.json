@@ -1,0 +1,14 @@
+[
+  {
+    "relation": [
+      "delegate_permission/common.handle_all_urls"
+    ],
+    "target": {
+      "namespace": "android_app",
+      "package_name": "com.alsoapp.im",
+      "sha256_cert_fingerprints": [
+        "97:51:75:4E:0E:32:B4:16:3D:C4:11:4F:D7:80:81:D1:35:EE:8A:1C:22:A8:E9:7B:C0:64:91:8D:36:44:0A:6"
+      ]
+    }
+  }
+]

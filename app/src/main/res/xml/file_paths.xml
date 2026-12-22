@@ -2,4 +2,6 @@
 <paths>
     <!-- 聊天面板拍摄的临时原图 -->
     <cache-path name="camera" path="camera/" />
+    <!-- 分享二维码时写入 cache/qr 的临时 PNG -->
+    <cache-path name="qr" path="qr/" />
 </paths>

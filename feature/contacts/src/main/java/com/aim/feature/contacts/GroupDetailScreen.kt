@@ -221,6 +221,12 @@ fun GroupDetailScreen(
 
                     AimSectionCard(title = "群聊资料") {
                         AimSettingsRow(
+                            icon = Icons.Rounded.QrCode2,
+                            title = "群二维码",
+                            subtitle = "邀请他人扫码加入群聊",
+                            onClick = onOpenGroupQr,
+                        )
+                        AimSettingsRow(
                             icon = Icons.Rounded.Edit,
                             title = "群聊名称",
                             subtitle = "群内所有成员都可以修改",

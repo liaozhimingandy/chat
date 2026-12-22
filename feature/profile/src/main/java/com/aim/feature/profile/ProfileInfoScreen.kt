@@ -20,6 +20,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.QrCode2
 import androidx.compose.material.icons.rounded.Sync
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
@@ -157,6 +158,14 @@ fun ProfileInfoScreen(
                 onClick = { viewModel.syncFromAccountCenter() },
                 enabled = !s.busy,
                 icon = Icons.Rounded.Sync,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Spacer(Modifier.height(10.dp))
+            AimSecondaryButton(
+                text = "我的二维码",
+                onClick = onOpenMyQr,
+                enabled = !user?.userID.isNullOrBlank(),
+                icon = Icons.Rounded.QrCode2,
                 modifier = Modifier.fillMaxWidth(),
             )
             Spacer(Modifier.height(24.dp))
