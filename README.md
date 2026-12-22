@@ -3,9 +3,9 @@
 基于 AIM Android AAR 与 AIM Server 构建的**原生 Android IM 客户端**：Kotlin + Jetpack Compose + Material 3 + Hilt 多模块工程，不使用 WebView / H5 / React Native / Flutter 套壳。
 
 - 包名：`com.alsoapp.aim`
-- 版本：`26.12-beta (versionCode 1)`
+- 版本：`27.0.0-beta (versionCode 1)`
 - 构建：Gradle 8.9 + AGP 8.7.3 + Kotlin 2.2.10 + KSP 2.2.10-2.0.2 + Hilt 2.56.2
-- SDK：`core/aim-sdk` 集成用户提供的 `aim-sdk-release.aar`（构建 `b9d55e5`，内置 LiveKit Android 2.4.0）
+- SDK：`core/aim-sdk` 集成 SDK Core 发布的 `aim-sdk-release.aar`（内置 LiveKit Android 2.4.0），升级时只需替换该文件，构建时自动解包
 
 > 当前交付状态：**`AIM_ANDROID_NATIVE_CLIENT_PARTIAL_WAITING_FOR_ACCEPTANCE`**。  
 > 原因是 AIM Android AAR 本身存在若干接口缺口（群聊发送、媒体/引用/转发发送、Reaction/编辑、输入状态、标记未读、单条已读回执、删除会话、视频画面渲染、FCM 等）。客户端对这些能力**不伪造、不用 Mock 冒充**，界面明确展示阻断原因；其余 SDK 已真实提供的能力已全部完成原生实现。详细 PASS / BLOCKED / NOT RUN 清单见 [`docs/ACCEPTANCE_REPORT.md`](docs/ACCEPTANCE_REPORT.md)。
@@ -53,12 +53,14 @@ Set-Location D:\temp\im\chat
 
 ## AAR 集成说明
 
-AGP 8 禁止 library 模块直接依赖本地 `.aar`（会导致 `bundleReleaseLocalLintAar` 失败）。因此：
+AGP 8 禁止 library 模块直接依赖本地 `.aar`（会导致 `bundleReleaseLocalLintAar` 失败）。因此模块在 Gradle 构建时自动解包，**后续升级只需替换一个文件**：
 
-1. 原始 AAR 保留在 `core/aim-sdk/libs/aim-sdk-release.aar` 作为溯源；
-2. 模块实际消费从该 AAR **原样解包**的 `core/aim-sdk/libs/aim-sdk-classes.jar`、`core/aim-sdk/src/main/jniLibs/<abi>/*.so`（arm64-v8a / armeabi-v7a / x86_64）；
-3. AAR 的 consumer Proguard 规则已写入 `app/proguard-rules.pro`（保留 `AimNative` / `AimResultCallback` / `AimEventCallback` / `AimEngineCallback`）；
-4. LiveKit 依赖 `io.livekit:livekit-android:2.4.0` 在 `core/aim-sdk` 中显式声明并 `api` 透传。
+1. 只需将 SDK Core 构建产物放到 `core/aim-sdk/libs/aim-sdk-release.aar`；
+2. Gradle 任务 `extractAimSdkAar` 会在编译和 JNI 合并前自动把 AAR 解包到 `core/aim-sdk/build/generated/aim-sdk-aar/`（`classes.jar` 参与编译，`jni/<abi>/*.so` 参与打包，含 AAR 自带的 `libc++_shared.so`）；
+3. 不再手工维护 `core/aim-sdk/libs/aim-sdk-classes.jar`，也不再在 `core/aim-sdk/src/main/jniLibs/` 下保存 SDK 的 `.so` 文件；`src/main/jniLibs` 仅在 AAR 缺库时作为兜底来源；
+4. 替换 AAR 后直接执行 `.\gradlew.bat :app:assembleDebug` 或 `:app:assembleRelease` 即可，Gradle 会检测到输入 AAR 变化并重新解包；
+5. AAR 的 consumer Proguard 规则已写入 `app/proguard-rules.pro`（保留 `AimNative` / `AimResultCallback` / `AimEventCallback` / `AimEngineCallback`）；
+6. LiveKit 依赖 `io.livekit:livekit-android:2.4.0` 在 `core/aim-sdk` 中显式声明并 `api` 透传。
 
 ## 文档
 
