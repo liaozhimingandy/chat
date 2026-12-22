@@ -3,6 +3,8 @@ package com.aim.core.sdk
 import android.content.Context
 import com.aim.core.common.AimError
 import com.aim.core.model.AimDevice
+import com.aim.core.model.AimDeviceEvent
+import com.aim.core.model.AimDeviceEventsPage
 import com.aim.core.model.AimTokens
 import com.aim.core.model.QrLoginTarget
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -94,6 +96,30 @@ class AimAuthApi @Inject constructor(
             )
         }
     }
+
+    /** 补偿查询：实时 BusinessNotification 丢失时，用游标拉取其它设备的登录事件。 */
+    suspend fun listDeviceEvents(apiUrl: String, accessToken: String, sinceMs: Long): AimDeviceEventsPage =
+        withContext(Dispatchers.IO) {
+            val path = endpoint(apiUrl, "/auth/devices/events")
+            val url = if (sinceMs > 0) "$path?since_ms=$sinceMs" else path
+            val data = request(url, "GET", null, bearer = accessToken)
+            val arr = data.optJSONArray("events")
+            val events = if (arr == null) emptyList() else (0 until arr.length()).mapNotNull { i ->
+                val o = arr.optJSONObject(i) ?: return@mapNotNull null
+                AimDeviceEvent(
+                    eventID = o.optString("eventID"),
+                    action = o.optString("action"),
+                    deviceID = o.optString("device_id"),
+                    deviceType = o.optString("device_type"),
+                    deviceName = o.optString("device_name"),
+                    platform = o.optString("platform"),
+                    osVersion = o.optString("os_version"),
+                    appVersion = o.optString("app_version"),
+                    timestamp = o.optLong("timestamp"),
+                )
+            }
+            AimDeviceEventsPage(events = events, serverTime = data.optLong("server_time"))
+        }
 
     suspend fun revokeDevice(apiUrl: String, accessToken: String, deviceId: String) = withContext(Dispatchers.IO) {
         request(endpoint(apiUrl, "/auth/devices/$deviceId/revoke"), "POST", JSONObject(), bearer = accessToken)

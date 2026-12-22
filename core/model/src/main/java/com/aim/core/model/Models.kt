@@ -57,6 +57,24 @@ data class AimDevice(
         }
 }
 
+/** 认证中心设备登录事件（补偿接口 GET /auth/devices/events 与 IM 推送 auth.device 共用载荷）。 */
+data class AimDeviceEvent(
+    val eventID: String = "",
+    val action: String = "",
+    val deviceID: String = "",
+    val deviceType: String = "",
+    val deviceName: String = "",
+    val platform: String = "",
+    val osVersion: String = "",
+    val appVersion: String = "",
+    val timestamp: Long = 0L,
+)
+
+data class AimDeviceEventsPage(
+    val events: List<AimDeviceEvent> = emptyList(),
+    val serverTime: Long = 0L,
+)
+
 /** 扫码登录时展示给移动端用户的目标设备信息（POST /auth/qr/scan 的返回）。 */
 data class QrLoginTarget(
     val qrLoginID: String,

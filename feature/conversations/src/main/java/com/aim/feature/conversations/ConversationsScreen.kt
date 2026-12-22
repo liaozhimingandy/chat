@@ -343,7 +343,7 @@ fun ConversationsScreen(
                                     onClick = {
                                         if (item.isSystem) onOpenSystemNotices() else onOpenChat(item.conversationID)
                                     },
-                                    onLongClick = { if (!item.isSystem) menuConvID = item.conversationID },
+                                    onLongClick = { menuConvID = item.conversationID },
                                 )
                                 // 会话之间一条很淡的分隔线（从文字左边起，和微信列表观感接近），最后一条不画
                                 if (item.conversationID != visibleItems.lastOrNull()?.conversationID) {
@@ -357,6 +357,16 @@ fun ConversationsScreen(
                                     )
                                 }
                                 DropdownMenu(expanded = menuConvID == item.conversationID, onDismissRequest = { menuConvID = null }) {
+                                    if (item.isSystem) {
+                                        DropdownMenuItem(
+                                            text = { Text("清除通知") },
+                                            leadingIcon = { Icon(Icons.Rounded.DeleteOutline, null) },
+                                            onClick = {
+                                                menuConvID = null
+                                                viewModel.clearSystemNotice()
+                                            },
+                                        )
+                                        } else {
                                     DropdownMenuItem(text = { Text(if (item.isPinned) "取消置顶" else "置顶会话") }, leadingIcon = { Icon(Icons.Rounded.PushPin, null) }, onClick = {
                                         menuConvID = null; viewModel.setPinned(item.conversationID, !item.isPinned)
                                     })
@@ -385,6 +395,7 @@ fun ConversationsScreen(
                                     DropdownMenuItem(text = { Text("删除该聊天", color = AimColor.Danger) }, leadingIcon = { Icon(Icons.Rounded.DeleteOutline, null, tint = AimColor.Danger) }, onClick = {
                                         menuConvID = null; deleteTarget = item
                                     })
+                                    }
                                 }
                             }
                         }

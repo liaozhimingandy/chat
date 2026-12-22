@@ -386,6 +386,17 @@ class SettingsStore @Inject constructor(
         store.edit { p -> p.remove(outboxKey(userID, conversationID)) }
     }
 
+    /** 当前账号在消息列表里清除「系统通知 / 登录提醒」的时间；仅本地生效，下一次新设备登录会再次提醒。 */
+    suspend fun systemNoticeDismissedAtOnce(userID: String): Long {
+        if (userID.isBlank()) return 0L
+        return store.data.first()[systemNoticeDismissedKey(userID)]?.toLongOrNull() ?: 0L
+    }
+
+    suspend fun dismissSystemNotice(userID: String, timestamp: Long) {
+        if (userID.isBlank()) return
+        store.edit { it[systemNoticeDismissedKey(userID)] = timestamp.coerceAtLeast(0L).toString() }
+    }
+
     private fun entryToJson(e: CallHistoryEntry): JSONObject = JSONObject()
         .put("callID", e.callID).put("peerID", e.peerID).put("peerName", e.peerName)
         .put("groupID", e.groupID).put("groupName", e.groupName).put("video", e.video)
@@ -406,6 +417,8 @@ class SettingsStore @Inject constructor(
     private fun muteKey(userID: String) = stringPreferencesKey("muted_until_${hash(userID)}")
     private fun chatBackgroundKey(userID: String, conversationID: String) =
         stringPreferencesKey("chat_bg_${hash(userID)}_${hash(conversationID)}")
+    private fun systemNoticeDismissedKey(userID: String) =
+        stringPreferencesKey("system_notice_dismissed_${hash(userID)}")
 
     companion object {
         val DEFAULT_API: String = if (BuildConfig.DEBUG) "http://192.168.0.105:10002" else "https://api-im.alsoapp.com"

@@ -15,6 +15,7 @@ import com.aim.core.sdk.ConversationRepository
 import com.aim.core.sdk.GroupAvatarRepository
 import com.aim.core.sdk.GroupRepository
 import com.aim.core.sdk.SdkConnectionState
+import com.aim.core.storage.SettingsStore
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -58,11 +59,19 @@ class ConversationsViewModel @Inject constructor(
     private val groupAvatarRepo: GroupAvatarRepository,
     private val auth: AuthRepository,
     private val sdk: AimSdkManager,
+    private val settings: SettingsStore,
 ) : ViewModel() {
     private val query = MutableStateFlow("")
     private val message = MutableStateFlow<String?>(null)
     private val devices = MutableStateFlow<List<AimDevice>>(emptyList())
     private val revokingDeviceID = MutableStateFlow("")
+    /** 当前账号上次手动清除系统通知的时间；晚于它的新设备登录会重新出现提醒。 */
+    private val systemNoticeDismissedAt = MutableStateFlow(0L)
+    private var dismissedLoadedForUser = ""
+    private var deviceEventCursor = 0L
+    private var lastNotifiedDeviceEventID = ""
+    private var lastNotifiedDeviceID = ""
+    private var lastNotifiedDeviceAt = 0L
 
     private data class BaseState(
         val loading: Boolean = false,
@@ -93,9 +102,9 @@ class ConversationsViewModel @Inject constructor(
     }
 
     val state: StateFlow<ConversationsUiState> = combine(
-        baseState, devices, revokingDeviceID, groupAvatarRepo.avatars,
-    ) { base, deviceList, busyID, avatars ->
-        val systemItem = systemNoticeConversation(deviceList)
+        baseState, devices, revokingDeviceID, groupAvatarRepo.avatars, systemNoticeDismissedAt,
+    ) { base, deviceList, busyID, avatars, dismissedAt ->
+        val systemItem = systemNoticeConversation(deviceList, dismissedAt)
         // 会话列表统一排序：置顶优先，其余（含系统通知）按最后时间倒序
         val combined = if (systemItem != null) base.items + systemItem else base.items
         val sorted = combined.sortedWith(
@@ -127,6 +136,9 @@ class ConversationsViewModel @Inject constructor(
         viewModelScope.launch { repo.refresh() }
         if (NetworkStatus.online.value) viewModelScope.launch { contactsRepo.refresh() }
         refreshDevices()
+        ensureSystemNoticeStateLoaded()
+        // 首次建立服务端游标；之后每轮轮询只补查游标之后的其它设备登录事件。
+        pollDeviceLoginEvents()
         // 会话里的群补齐头像（前 4 名成员），成员变动事件会让缓存失效后重新拉
         viewModelScope.launch {
             repo.state
@@ -140,6 +152,8 @@ class ConversationsViewModel @Inject constructor(
                 if (online && sdk.currentUserID().isNotBlank()) {
                     contactsRepo.refresh()
                     refreshDevices()
+                    ensureSystemNoticeStateLoaded()
+                    pollDeviceLoginEvents()
                     groupAvatarRepo.ensure(repo.state.value.items.filter { it.isGroup }.map { it.peerID })
                 }
             }
@@ -151,19 +165,84 @@ class ConversationsViewModel @Inject constructor(
                 val obj = runCatching { org.json.JSONObject(data) }.getOrNull()
                 val action = obj?.optString("action").orEmpty()
                 if (action == "login") {
-                    val name = obj?.optString("device_name").orEmpty().ifBlank { "网页端" }
-                    message.value = "$name 已登录，可在顶部退出该端"
+                    notifyDeviceLogin(
+                        eventID = obj?.optString("eventID").orEmpty(),
+                        deviceID = obj?.optString("device_id").orEmpty(),
+                        name = obj?.optString("device_name").orEmpty(),
+                        timestamp = obj?.optLong("timestamp") ?: 0L,
+                    )
                 }
                 refreshDevices()
             }
         }
         // 服务端登记了新的 Web/桌面端登录时，无需用户手动刷新也能及时出横幅和系统通知。
+        // 推送丢失/应用后台恢复时通过 /auth/devices/events 补偿查询补回，避免漏掉登录提醒。
         viewModelScope.launch {
             while (isActive) {
                 delay(DEVICE_POLL_MS)
-                if (NetworkStatus.online.value && sdk.currentUserID().isNotBlank()) refreshDevices()
+                if (NetworkStatus.online.value && sdk.currentUserID().isNotBlank()) {
+                    refreshDevices()
+                    pollDeviceLoginEvents()
+                }
             }
         }
+    }
+
+    private fun ensureSystemNoticeStateLoaded() {
+        val uid = repo.currentUserID()
+        if (uid.isBlank() || uid == dismissedLoadedForUser) return
+        dismissedLoadedForUser = uid
+        viewModelScope.launch {
+            systemNoticeDismissedAt.value = settings.systemNoticeDismissedAtOnce(uid)
+        }
+    }
+
+    /** 实时推送和补偿轮询可能同时命中同一次登录：按事件 ID / 设备+时间窗口去重。 */
+    private fun notifyDeviceLogin(eventID: String, deviceID: String, name: String, timestamp: Long) {
+        if (eventID.isNotBlank() && eventID == lastNotifiedDeviceEventID) return
+        if (deviceID.isNotBlank() && deviceID == lastNotifiedDeviceID &&
+            lastNotifiedDeviceAt > 0 && kotlin.math.abs(timestamp - lastNotifiedDeviceAt) <= 30_000L
+        ) return
+        lastNotifiedDeviceEventID = eventID
+        lastNotifiedDeviceID = deviceID
+        lastNotifiedDeviceAt = timestamp
+        val display = name.ifBlank { "网页端" }
+        message.value = "$display 已登录，可在顶部退出该端"
+    }
+
+    /** 补偿轮询：since_ms 之后其它设备的新登录事件；首次调用只建立服务端时间游标。 */
+    private fun pollDeviceLoginEvents() {
+        if (!NetworkStatus.online.value || sdk.currentUserID().isBlank()) return
+        viewModelScope.launch {
+            val page = auth.deviceLoginEvents(deviceEventCursor).getOrNull() ?: return@launch
+            val baseline = deviceEventCursor == 0L
+            val loginEvents = page.events.filter { it.action == "login" }
+            if (!baseline && loginEvents.isNotEmpty()) {
+                val dismissed = systemNoticeDismissedAt.value
+                val latest = loginEvents
+                    .filter { it.timestamp > dismissed }
+                    .maxByOrNull { it.timestamp }
+                if (latest != null) {
+                    notifyDeviceLogin(latest.eventID, latest.deviceID, latest.deviceName, latest.timestamp)
+                }
+                refreshDevices()
+                ensureSystemNoticeStateLoaded()
+            }
+            val maxEventAt = loginEvents.maxOfOrNull { it.timestamp } ?: 0L
+            deviceEventCursor = maxOf(deviceEventCursor, page.serverTime, maxEventAt)
+        }
+    }
+
+    /** 像微信一样允许清除消息列表里的系统通知；保留顶部 Web 在线横幅与设备管理页。 */
+    fun clearSystemNotice() {
+        val latest = devices.value
+            .filter { !it.isCurrent && it.status == "active" && it.deviceID.isNotBlank() && deviceTime(it) > 0 }
+            .maxByOrNull { deviceTime(it) }
+        val dismissedAt = latest?.let { deviceTime(it) } ?: System.currentTimeMillis()
+        systemNoticeDismissedAt.value = dismissedAt
+        message.value = null
+        val uid = repo.currentUserID()
+        if (uid.isNotBlank()) viewModelScope.launch { settings.dismissSystemNotice(uid, dismissedAt) }
     }
 
     fun setQuery(q: String) { query.value = q }
@@ -182,7 +261,10 @@ class ConversationsViewModel @Inject constructor(
         if (!NetworkStatus.online.value) return
         viewModelScope.launch {
             runCatching { auth.devices() }.getOrNull()?.onSuccess { list ->
-                if (sdk.currentUserID().isNotBlank()) devices.value = list
+                if (sdk.currentUserID().isNotBlank()) {
+                    ensureSystemNoticeStateLoaded()
+                    devices.value = list
+                }
             }
         }
     }
@@ -250,24 +332,28 @@ class ConversationsViewModel @Inject constructor(
             return AimFormat.parseIsoMillis(d.firstLoginAt)
         }
 
-        /** 把服务端设备记录合成一条普通「系统通知」会话：按最近登录/活跃时间参与列表排序。 */
-        fun systemNoticeConversation(list: List<AimDevice>): ConversationItem? {
-            val notices = list.filter { !it.isCurrent && deviceTime(it) > 0 && it.deviceID.isNotBlank() }
+        /**
+         * 把服务端设备记录合成一条普通「系统通知」会话：只展示仍在线的其它设备，
+         * 已退出/历史撤销记录不再常驻；用户手动清除后，直到下一次新设备登录才重新出现。
+         */
+        fun systemNoticeConversation(list: List<AimDevice>, dismissedAt: Long): ConversationItem? {
+            val notices = list.filter {
+                !it.isCurrent && it.status == "active" && it.deviceID.isNotBlank() &&
+                    deviceTime(it) > dismissedAt && deviceTime(it) > 0
+            }
             val latest = notices.maxByOrNull { deviceTime(it) } ?: return null
-            val active = latest.status == "active"
             val label = when {
                 latest.deviceType.equals("desktop", ignoreCase = true) -> "桌面端"
                 isWebLike(latest) -> "Web 端"
                 else -> latest.typeLabel
             }
             val name = latest.deviceName.ifBlank { latest.deviceID }
-            val preview = if (active) "$label 已登录：$name" else "$label 已退出：$name"
             return ConversationItem(
                 conversationID = SYSTEM_CONVERSATION_ID,
                 isGroup = false,
                 peerID = "system",
                 title = "系统通知",
-                preview = preview,
+                preview = "$label 已登录：$name",
                 previewTime = deviceTime(latest),
                 isSystem = true,
             )

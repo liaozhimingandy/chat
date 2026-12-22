@@ -6,6 +6,7 @@ import com.aim.core.common.AimError
 import com.aim.core.common.NetworkStatus
 import com.aim.core.common.AimVoicePlayer
 import com.aim.core.model.AimDevice
+import com.aim.core.model.AimDeviceEventsPage
 import com.aim.core.model.AimTokens
 import com.aim.core.model.AppSession
 import com.aim.core.model.AimUser
@@ -414,6 +415,13 @@ class AuthRepository @Inject constructor(
         val current = _state.value as? SessionState.SignedIn ?: throw AimError(AimError.AUTH, "未登录")
         val cfg = settings.serverConfigOnce()
         authApi.listDevices(cfg.apiUrl, current.session.token)
+    }
+
+    /** 补偿查询其它设备的登录事件；sinceMs=0 用于首次建立游标。 */
+    suspend fun deviceLoginEvents(sinceMs: Long): Result<AimDeviceEventsPage> = runCatching {
+        val current = _state.value as? SessionState.SignedIn ?: throw AimError(AimError.AUTH, "未登录")
+        val cfg = settings.serverConfigOnce()
+        authApi.listDeviceEvents(cfg.apiUrl, current.session.token, sinceMs)
     }
 
     suspend fun revokeDevice(deviceId: String): Result<Unit> = runCatching {
