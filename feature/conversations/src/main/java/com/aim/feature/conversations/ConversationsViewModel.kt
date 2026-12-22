@@ -3,6 +3,7 @@ package com.aim.feature.conversations
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.aim.core.common.AimFormat
+import com.aim.core.common.NetworkStatus
 import com.aim.core.model.AimDevice
 import com.aim.core.model.ConversationIds
 import com.aim.core.model.ConversationItem
@@ -21,6 +22,7 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.isActive
@@ -121,8 +123,9 @@ class ConversationsViewModel @Inject constructor(
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), ConversationsUiState())
 
     init {
+        // 会话列表本地 SQLite 快照始终先读；其余远程资料/设备/群头像只在有网络时请求。
         viewModelScope.launch { repo.refresh() }
-        viewModelScope.launch { contactsRepo.refresh() }
+        if (NetworkStatus.online.value) viewModelScope.launch { contactsRepo.refresh() }
         refreshDevices()
         // 会话里的群补齐头像（前 4 名成员），成员变动事件会让缓存失效后重新拉
         viewModelScope.launch {
@@ -131,11 +134,21 @@ class ConversationsViewModel @Inject constructor(
                 .distinctUntilChanged()
                 .collect { ids -> groupAvatarRepo.ensure(ids) }
         }
+        // 网络从无到有：补拉联系人、在线设备与群头像，避免离线启动后一直缺头像/设备信息。
+        viewModelScope.launch {
+            NetworkStatus.online.drop(1).collect { online ->
+                if (online && sdk.currentUserID().isNotBlank()) {
+                    contactsRepo.refresh()
+                    refreshDevices()
+                    groupAvatarRepo.ensure(repo.state.value.items.filter { it.isGroup }.map { it.peerID })
+                }
+            }
+        }
         // 服务端登记了新的 Web/桌面端登录时，无需用户手动刷新也能及时出横幅和系统通知。
         viewModelScope.launch {
             while (isActive) {
                 delay(DEVICE_POLL_MS)
-                if (sdk.currentUserID().isNotBlank()) refreshDevices()
+                if (NetworkStatus.online.value && sdk.currentUserID().isNotBlank()) refreshDevices()
             }
         }
     }
@@ -153,6 +166,7 @@ class ConversationsViewModel @Inject constructor(
     }
     fun refreshFriends() { viewModelScope.launch { contactsRepo.refresh() } }
     fun refreshDevices() {
+        if (!NetworkStatus.online.value) return
         viewModelScope.launch {
             runCatching { auth.devices() }.getOrNull()?.onSuccess { list ->
                 if (sdk.currentUserID().isNotBlank()) devices.value = list

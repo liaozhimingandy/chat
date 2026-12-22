@@ -45,6 +45,8 @@ class SettingsStore @Inject constructor(
     val notificationPreviewEnabled: Flow<Boolean> = store.data.map { it[KEY_NOTIFY_PREVIEW] ?: true }
     /** 新消息通知是否振动（微信「设置 → 消息通知 → 振动」） */
     val vibrationEnabled: Flow<Boolean> = store.data.map { it[KEY_VIBRATION] ?: true }
+    /** 用户选择「跳过此版本」的远端构建号；相同 build 不再自动打扰，手动检测时可重新查看 */
+    val skippedUpdateBuild: Flow<Long> = store.data.map { p -> p[KEY_SKIPPED_UPDATE_BUILD]?.toLongOrNull() ?: 0L }
     /** 关怀模式：字重与字号整体放大，便于长辈阅读 */
     val careMode: Flow<Boolean> = store.data.map { it[KEY_CARE_MODE] ?: false }
     /** 听筒模式：语音消息默认贴耳播放（关闭后走扬声器） */
@@ -65,6 +67,9 @@ class SettingsStore @Inject constructor(
         store.edit { it[KEY_ALLOW_CLEARTEXT_HTTP] = enabled }
     }
     suspend fun setVibrationEnabled(enabled: Boolean) { store.edit { it[KEY_VIBRATION] = enabled } }
+    suspend fun setSkippedUpdateBuild(build: Long) {
+        store.edit { it[KEY_SKIPPED_UPDATE_BUILD] = build.coerceAtLeast(0L).toString() }
+    }
     suspend fun setCareMode(enabled: Boolean) { store.edit { it[KEY_CARE_MODE] = enabled } }
     suspend fun setEarpieceMode(enabled: Boolean) { store.edit { it[KEY_EARPIECE] = enabled } }
     suspend fun setDefaultChatBackground(index: Int) {
@@ -334,6 +339,7 @@ class SettingsStore @Inject constructor(
         private val KEY_DISCOVERY_ORDER = stringPreferencesKey("discovery_order")
         private val KEY_DISCOVERY_HIDDEN = stringPreferencesKey("discovery_hidden")
         private val KEY_FONT_SCALE = stringPreferencesKey("font_scale")
+        private val KEY_SKIPPED_UPDATE_BUILD = stringPreferencesKey("skipped_update_build")
         val DEFAULT_DISCOVERY_ORDER = listOf("calls", "miniapps", "moments", "circles", "services", "explore")
     }
 }

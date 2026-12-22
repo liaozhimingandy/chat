@@ -1,5 +1,6 @@
 package com.aim.core.sdk
 
+import com.aim.core.common.NetworkStatus
 import com.aim.core.model.AimUser
 import com.aim.core.model.Friend
 import com.aim.core.model.FriendRequest
@@ -7,15 +8,21 @@ import com.aim.core.sdk.event.AimSdkEvent
 import im.aim.sdk.AIMBlacklistEntry
 import im.aim.sdk.AIMFriend
 import im.aim.sdk.AIMFriendRequest
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import org.json.JSONArray
 import org.json.JSONObject
 import javax.inject.Inject
@@ -36,6 +43,7 @@ class ContactRepository @Inject constructor(
     private val sdk: AimSdkManager,
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private val refreshMutex = Mutex()
     private val _state = MutableStateFlow(ContactsState())
     val state: StateFlow<ContactsState> = _state.asStateFlow()
 
@@ -47,6 +55,12 @@ class ContactRepository @Inject constructor(
                 ) {
                     _state.value = ContactsState()
                 }
+            }
+        }
+        scope.launch {
+            // 网络从无到有后补拉通讯录；初始在线状态由调用方启动时自行刷新。
+            NetworkStatus.online.drop(1).collect { online ->
+                if (online && sdk.currentUserID().isNotBlank()) refresh()
             }
         }
         scope.launch {
@@ -68,6 +82,18 @@ class ContactRepository @Inject constructor(
     suspend fun refresh() {
         val uid = sdk.currentUserID()
         if (uid.isBlank()) return
+        // 无网络时不尝试请求好友/申请/黑名单接口：离线启动只依赖本地会话数据。
+        if (!NetworkStatus.online.value) {
+            _state.value = _state.value.copy(loading = false)
+            return
+        }
+        // 放到仓库自己的作用域执行：界面销毁触发的取消不会把 fetch 变成错误提示，也不会半途丢状态。
+        scope.launch { refreshInternal() }.join()
+    }
+
+    private suspend fun refreshInternal() = refreshMutex.withLock {
+        val uid = sdk.currentUserID()
+        if (uid.isBlank() || !NetworkStatus.online.value) return@withLock
         _state.value = _state.value.copy(loading = _state.value.friends.isEmpty(), error = null)
         try {
             val client = sdk.ensureClient()
@@ -79,11 +105,17 @@ class ContactRepository @Inject constructor(
                 )
             val requests = client.im.friendApplications().map { it.toAppModel() }
             val blacklist = client.im.blacklist().map { it.toAppModel() }
-            if (sdk.currentUserID() != uid) return
+            if (sdk.currentUserID() != uid) return@withLock
             _state.value = ContactsState(loading = false, error = null, friends = friends, requests = requests, blacklist = blacklist, loaded = true)
+        } catch (e: CancellationException) {
+            if (!currentCoroutineContext().isActive) throw e
+            if (sdk.currentUserID() == uid) _state.value = _state.value.copy(loading = false)
         } catch (e: Throwable) {
-            if (sdk.currentUserID() != uid) return
-            _state.value = _state.value.copy(loading = false, error = sdk.mapError(e).message)
+            if (sdk.currentUserID() != uid) return@withLock
+            _state.value = _state.value.copy(
+                loading = false,
+                error = if (NetworkStatus.online.value) sdk.mapError(e).message else null,
+            )
         }
     }
 

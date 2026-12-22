@@ -470,6 +470,7 @@ private fun MainNavigation(
             }
             composable("settings/about") {
                 val sdkCoreVersion by viewModel.sdkCoreVersion.collectAsState()
+                val updateState by viewModel.updateState.collectAsState()
                 LaunchedEffect(Unit) { viewModel.refreshSdkCoreVersion() }
                 AboutScreen(
                     appName = BuildConfig.AIM_APP_NAME,
@@ -479,6 +480,13 @@ private fun MainNavigation(
                     onBack = { navController.popBackStack() },
                     onOpenTerms = { navController.navigate("settings/legal/terms") },
                     onOpenPrivacyPolicy = { navController.navigate("settings/legal/privacy") },
+                    buildNumber = BuildConfig.AIM_BUILD_NUMBER,
+                    updateState = updateState,
+                    onCheckUpdate = viewModel::checkForUpdates,
+                    onSkipUpdate = viewModel::skipUpdateVersion,
+                    onDismissUpdate = viewModel::dismissUpdateDialog,
+                    onReopenUpdate = viewModel::reopenUpdateDialog,
+                    onClearUpdateMessage = viewModel::clearUpdateMessage,
                 )
             }
             composable("settings/legal/terms") {

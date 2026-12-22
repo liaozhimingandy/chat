@@ -15,6 +15,8 @@ jobs:
   build-test-and-release:
     runs-on: ubuntu-latest
     timeout-minutes: 60
+    env:
+      TZ: Asia/Shanghai
     steps:
       - uses: actions/checkout@v4
 
@@ -24,8 +26,11 @@ jobs:
           set -euo pipefail
           VERSION=$(sed -n 's/.*aimVersionName"\] *= *"\([^"]*\)".*/\1/p' build.gradle.kts | head -n 1)
           VERSION="${VERSION:-unknown}"
+          BUILD_NUMBER=$(TZ=Asia/Shanghai date +%y%m%d%H%M)
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "build_number=$BUILD_NUMBER" >> "$GITHUB_OUTPUT"
           echo "AIM 版本：$VERSION"
+          echo "AIM 构建号：$BUILD_NUMBER"
 
       - name: Set up JDK 17
         uses: actions/setup-java@v4
@@ -87,12 +92,15 @@ jobs:
           fi
 
       - name: Test SDK Core and build test APK (AIM测试版)
+        env:
+          AIM_BUILD_NUMBER: ${{ steps.version.outputs.build_number }}
         run: |
           chmod +x ./gradlew
-          ./gradlew :core:aim-sdk:testDebugUnitTest :app:assembleDebug --no-daemon --stacktrace
+          ./gradlew :feature:profile:testDebugUnitTest :core:aim-sdk:testDebugUnitTest :app:assembleDebug --no-daemon --stacktrace
 
       - name: Build production release APK and AAB (AIM)
         env:
+          AIM_BUILD_NUMBER: ${{ steps.version.outputs.build_number }}
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
@@ -102,14 +110,16 @@ jobs:
       - name: Collect named artifacts
         env:
           AIM_VERSION: ${{ steps.version.outputs.version }}
+          AIM_BUILD_NUMBER: ${{ steps.version.outputs.build_number }}
         run: |
           set -euo pipefail
           VERSION="$AIM_VERSION"
+          BUILD_NUMBER="${AIM_BUILD_NUMBER:-unknown}"
           echo "RELEASE_SIGNED=${RELEASE_SIGNED:-false}" >> "$GITHUB_ENV"
           mkdir -p dist-artifacts/test dist-artifacts/prod
-          cp app/build/outputs/apk/debug/app-debug.apk "dist-artifacts/test/AIM-test-${VERSION}.apk"
-          cp app/build/outputs/apk/release/app-release.apk "dist-artifacts/prod/AIM-${VERSION}.apk"
-          cp app/build/outputs/bundle/release/app-release.aab "dist-artifacts/prod/AIM-${VERSION}.aab"
+          cp app/build/outputs/apk/debug/app-debug.apk "dist-artifacts/test/AIM-test-${VERSION}-${BUILD_NUMBER}.apk"
+          cp app/build/outputs/apk/release/app-release.apk "dist-artifacts/prod/AIM-${VERSION}-${BUILD_NUMBER}.apk"
+          cp app/build/outputs/bundle/release/app-release.aab "dist-artifacts/prod/AIM-${VERSION}-${BUILD_NUMBER}.aab"
           echo "=== 测试版（AIM测试版）==="
           ls -lh dist-artifacts/test
           echo "=== 生产版（AIM）==="
@@ -138,12 +148,14 @@ jobs:
         if: always()
         env:
           AIM_VERSION: ${{ steps.version.outputs.version }}
+          AIM_BUILD_NUMBER: ${{ steps.version.outputs.build_number }}
         run: |
           {
             echo "## AIM Android 构建结果"
             echo ""
             echo "- 版本：\`${AIM_VERSION:-unknown}\`"
-            echo "- 测试版（debug，AIM测试版）：\`dist-artifacts/test/AIM-test-${AIM_VERSION:-unknown}.apk\`"
-            echo "- 生产版（release，AIM）：\`dist-artifacts/prod/AIM-${AIM_VERSION:-unknown}.apk\` / \`.aab\`"
+            echo "- 构建号：\`${AIM_BUILD_NUMBER:-unknown}\`"
+            echo "- 测试版（debug，AIM测试版）：\`dist-artifacts/test/AIM-test-${AIM_VERSION:-unknown}-${AIM_BUILD_NUMBER:-unknown}.apk\`"
+            echo "- 生产版（release，AIM）：\`dist-artifacts/prod/AIM-${AIM_VERSION:-unknown}-${AIM_BUILD_NUMBER:-unknown}.apk\` / \`.aab\`"
             echo "- 生产包使用正式签名：\`${RELEASE_SIGNED:-false}\`"
           } >> "$GITHUB_STEP_SUMMARY"

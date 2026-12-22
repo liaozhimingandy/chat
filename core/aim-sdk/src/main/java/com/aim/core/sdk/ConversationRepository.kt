@@ -12,10 +12,13 @@ import com.aim.core.sdk.event.AimMessageRevoked
 import com.aim.core.sdk.event.AimSdkEvent
 import com.aim.core.storage.SettingsStore
 import im.aim.sdk.AIMConversation
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -140,7 +143,13 @@ class ConversationRepository @Inject constructor(
      * @param manual 用户主动下拉刷新：即使当前列表为空也走「刷新中」指示器（而不是整页 loading），
      * 否则空列表下拉时会一直停在「正在加载会话…」，看不到下拉转圈。
      */
-    suspend fun refresh(manual: Boolean = false) = refreshMutex.withLock {
+    suspend fun refresh(manual: Boolean = false) {
+        // 刷新在仓库自己的作用域里执行，避免界面销毁/重组时把子协程取消当作错误展示；
+        // 调用方被取消只会中止 join()，本机快照仍会稳定发布到 state。
+        scope.launch { refreshInternal(manual) }.join()
+    }
+
+    private suspend fun refreshInternal(manual: Boolean) = refreshMutex.withLock {
         val uid = localUserID()
         if (uid.isBlank()) {
             // 还没拿到登录态（冷启动无网络、本机没有可用会话）：没有可渲染的账号数据
@@ -194,7 +203,8 @@ class ConversationRepository @Inject constructor(
             // 先发布本地 SQLite 快照，再走网络补昵称/头像/群资料。
             // 断网时这几项网络请求可能很慢，旧实现会把整页卡在「正在加载会话…」，
             // 现在用户马上能看到本地会话记录，界面只在顶部显示加载横幅。
-            if (convs.isNotEmpty()) {
+            val online = NetworkStatus.online.value
+            if (convs.isNotEmpty() && online) {
                 val quick = convs.map { c ->
                     val isGroup = c.conversationID.startsWith("sg_")
                     val peerID = if (isGroup) c.conversationID.removePrefix("sg_") else ConversationIds.peerOf(c.conversationID, uid)
@@ -237,16 +247,17 @@ class ConversationRepository @Inject constructor(
                 )
             }
 
-            // 下面这几项都要走网络：无网络时按「空」处理，回落到上一次的昵称/头像，不能拖垮整页。
-            // 每项加超时，避免断网时远程 RPC 长时间挂起把刷新锁占满。
-            val users = if (peerIDs.isEmpty()) emptyMap() else
+            // 下面这几项都要走网络：无网络时直接按「空」处理，不再发起任何 RPC，
+            // 立即用本地 SQLite 快照 + 上一次的昵称/头像完成渲染。
+            // 每项加超时，避免网络抖动时远程 RPC 长时间挂起把刷新锁占满。
+            val users = if (!online || peerIDs.isEmpty()) emptyMap() else
                 (withTimeoutOrNull(REMOTE_META_TIMEOUT_MS) { runCatching { client.user.usersInfo(peerIDs) }.getOrNull() } ?: emptyList())
                     .associateBy { it.userID }
-            val friends = if (peerIDs.isEmpty()) emptyMap() else
+            val friends = if (!online || peerIDs.isEmpty()) emptyMap() else
                 (withTimeoutOrNull(REMOTE_META_TIMEOUT_MS) { runCatching { client.im.friends() }.getOrNull() } ?: emptyList())
                     .associateBy { it.friendUserID }
             // 已解散的群查不到资料是正常现象，单条失败不能拖垮整个会话列表
-            val groups = if (groupIDs.isEmpty()) emptyMap() else
+            val groups = if (!online || groupIDs.isEmpty()) emptyMap() else
                 (withTimeoutOrNull(REMOTE_META_TIMEOUT_MS) { runCatching { client.im.groupsInfo(groupIDs) }.getOrNull() } ?: emptyList())
                     .associateBy { it.groupID }
 
@@ -360,25 +371,37 @@ class ConversationRepository @Inject constructor(
                     },
                 )
             }
+        } catch (e: CancellationException) {
+            // 协程取消不是业务错误：绝不把 "child of the scoped flow was cancelled" 这类内部文案展示给用户。
+            // 整个仓库作用域被取消时继续向上传播；仅是内部子任务取消时安全收尾，保留本地已发布的数据。
+            if (!currentCoroutineContext().isActive) throw e
+            val current = sdk.currentUserID()
+            if (current.isBlank() || current == uid) {
+                _state.value = _state.value.copy(loading = false, refreshing = false)
+            }
         } catch (e: Throwable) {
             val current = sdk.currentUserID()
             // 账号已经换掉：这一轮的结果没意义，直接丢弃
             if (current.isNotBlank() && current != uid) return@withLock
-            // 首屏还没有任何内容时不弹错误块：冷启动离线时 SDK 正在登录/打开本地库，
-            // 稍等一下就能从 aim.db 读出来，界面上只保持「加载中」，避免「网络错误」吓人。
+            val offline = !NetworkStatus.online.value
+            // 首屏还没有任何内容时不弹错误块：冷启动时 SDK 正在登录/打开本地库，
+            // 稍等一下就能从 aim.db 读出来。离线时只静默重试本地库读取，不展示整页加载或错误。
             if (_state.value.items.isEmpty() && retryCount < MAX_FIRST_LOAD_RETRIES) {
                 retryCount++
-                _state.value = _state.value.copy(loading = true, refreshing = false, error = null)
+                _state.value = _state.value.copy(
+                    loading = !offline,
+                    refreshing = false,
+                    error = null,
+                )
                 scheduleRetry()
                 return@withLock
             }
             // 已经有列表（或重试用尽）：保留上一次列表，只给一个可重试的提示。
-            // 如果当前本来就断网，顶部已有断网横幅，不再叠一条错误提示；本地记录继续展示。
-            val offline = !NetworkStatus.online.value
+            // 断网时顶部已有断网横幅，不再叠错误提示；本地记录继续展示。
             _state.value = _state.value.copy(
                 loading = false,
                 refreshing = false,
-                error = if (_state.value.items.isNotEmpty() && offline) null else sdk.mapError(e).message,
+                error = if (offline) null else sdk.mapError(e).message,
             )
         }
     }

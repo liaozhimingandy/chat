@@ -3,6 +3,7 @@ package com.aim.core.sdk
 import android.app.Activity
 
 import com.aim.core.common.AimError
+import com.aim.core.common.NetworkStatus
 import com.aim.core.common.AimVoicePlayer
 import com.aim.core.model.AimDevice
 import com.aim.core.model.AimTokens
@@ -133,7 +134,8 @@ class AuthRepository @Inject constructor(
                     _state.value = SessionState.SignedIn(
                         AimUser(saved.userID, saved.nickname.ifBlank { saved.userID }, saved.faceURL),
                         saved,
-                        error = "网络异常，正在重连…",
+                        // 离线冷启动属于预期场景：消息页已有断网横幅，不再叠加一条“网络异常”错误。
+                        error = if (NetworkStatus.online.value) "网络异常，正在重连…" else null,
                     )
                 } else {
                     _state.value = SessionState.SignedOut(vault.sessions(), "自动登录失败：${err.message}")
@@ -154,6 +156,8 @@ class AuthRepository @Inject constructor(
      * 续期成功后把新 Token 写回本地会话，其它情况原样返回。
      */
     private suspend fun renewIfExpired(session: AppSession): AppSession {
+        // 离线启动时不尝试续期请求：直接沿用本地会话打开本地 SQLite，等待联网后再恢复。
+        if (!NetworkStatus.online.value) return session
         val expiringSoon = session.expiresAt in 1..(System.currentTimeMillis() + 60_000)
         if (!expiringSoon || session.refreshToken.isBlank()) return session
         return runCatching {
@@ -216,7 +220,8 @@ class AuthRepository @Inject constructor(
         // Cold-start profile fetch can return empty/fail before user sync completes. Login itself has
         // succeeded, so fall back to the saved identity instead of dropping the user back to AuthScreen;
         // refreshSelf() fills in the latest nickname/faceURL asynchronously.
-        val fetched = runCatching {
+        // 无网络时直接跳过这次资料 RPC，避免无谓的 6 秒超时与请求尝试。
+        val fetched = if (!NetworkStatus.online.value) null else runCatching {
             withTimeoutOrNull(6_000) { fetchUser(uid) }
         }.getOrNull()
         val user = fetched ?: hint.copy(nickname = hint.nickname.ifBlank { uid })
@@ -235,7 +240,7 @@ class AuthRepository @Inject constructor(
         vault.upsert(session, makeActive = true)
         vault.setLastHomeUser(user.userID)
         _state.value = SessionState.SignedIn(user, session)
-        if (fetched == null) {
+        if (fetched == null && NetworkStatus.online.value) {
             scope.launch { runCatching { refreshSelf() } }
         }
         return user
@@ -496,6 +501,7 @@ class AuthRepository @Inject constructor(
     }
 
     private suspend fun refreshSelf() {
+        if (!NetworkStatus.online.value) return
         val current = _state.value as? SessionState.SignedIn ?: return
         val epoch = sessionEpoch.get()
         runCatching { fetchUser(current.user.userID) }
@@ -533,6 +539,8 @@ class AuthRepository @Inject constructor(
      *    网络类错误保留本地会话，下次冷启动仍可自动恢复。
      */
     private suspend fun onTokenExpired() {
+        // 离线属于正常场景：保留本地登录态和会话库，等网络恢复后再由网关重新校验。
+        if (!NetworkStatus.online.value) return
         // 同一时刻只跑一次恢复：网关拒连时可能连续发出多次 token 失效事件
         if (!refreshMutex.tryLock()) return
         try {

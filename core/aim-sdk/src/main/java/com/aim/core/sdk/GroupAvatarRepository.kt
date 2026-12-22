@@ -1,6 +1,8 @@
 package com.aim.core.sdk
 
+import com.aim.core.common.NetworkStatus
 import com.aim.core.sdk.event.AimSdkEvent
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -58,8 +60,9 @@ class GroupAvatarRepository @Inject constructor(
         }
     }
 
-    /** 补齐缺失/过期的群头像；已缓存且未过期的群直接跳过。 */
+    /** 补齐缺失/过期的群头像；已缓存且未过期的群直接跳过。无网络时不请求群成员接口。 */
     suspend fun ensure(groupIDs: Collection<String>) {
+        if (!NetworkStatus.online.value) return
         val now = System.currentTimeMillis()
         val ids = groupIDs.asSequence()
             .map { it.trim() }
@@ -89,7 +92,14 @@ class GroupAvatarRepository @Inject constructor(
     }
 
     private suspend fun loadOne(groupID: String) {
-        val members = runCatching { sdk.ensureClient().im.groupMembers(groupID, count = 4) }.getOrNull() ?: return
+        if (!NetworkStatus.online.value) return
+        val members = try {
+            sdk.ensureClient().im.groupMembers(groupID, count = 4)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Throwable) {
+            return
+        }
         val list = members.take(4).map { it.nickname.trim() to it.faceURL.trim() }
         loadedAt[groupID] = System.currentTimeMillis()
         _avatars.value = _avatars.value + (groupID to list)

@@ -15,6 +15,7 @@ import com.aim.core.common.AimError
 import com.aim.core.common.AimFormat
 import com.aim.core.common.BuildConfig
 import com.aim.core.common.MediaUrl
+import com.aim.core.common.NetworkStatus
 import com.aim.core.model.ChatMessage
 import com.aim.core.model.ContentTypes
 import com.aim.core.model.ConversationIds
@@ -35,6 +36,7 @@ import com.aim.core.sdk.event.AimSdkEvent
 import com.aim.core.storage.SettingsStore
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -305,12 +307,13 @@ class ChatViewModel @Inject constructor(
             var warning: String? = null
             var dissolved = false
             var kicked = false
-            // 无网络时 SDK 可能还没登录成功：这里不直接抛错，先用本机会话/消息快照把聊天页撑起来
-            val client = runCatching { sdk.ensureClient() }.getOrNull()
-            if (client == null) warning = "当前无网络，已显示本机保存的聊天记录"
+            // 无网络时 SDK 可能还没登录成功：这里不直接抛错，先完全用本机会话/消息快照把聊天页撑起来。
+            val online = NetworkStatus.online.value
+            val client = if (online) runCatching { sdk.ensureClient() }.getOrNull() else null
             if (isGroup) {
                 runCatching { dissolvedRegistry.ensureLoaded(uid) }
-                val g = client?.let { c -> runCatching { c.im.groupsInfo(listOf(peer)).firstOrNull() }.getOrNull() }
+                // 无网络时跳过群资料 RPC，标题先用本地保留的群名/群聊，人数等联网后再补。
+                val g = if (online) client?.let { c -> runCatching { c.im.groupsInfo(listOf(peer)).firstOrNull() }.getOrNull() } else null
                 dissolved = dissolvedRegistry.isRetired(peer) || g?.status == GROUP_STATUS_DISMISSED
                 kicked = dissolvedRegistry.isKicked(peer)
                 g?.groupName?.takeIf { it.isNotBlank() }?.let { dissolvedRegistry.rememberGroup(peer, it) }
@@ -321,21 +324,27 @@ class ChatViewModel @Inject constructor(
                 // 群标题统一为「备注/群名（人数）」：备注仅自己可见，群名空则「群聊」，人数运行时取值，绝不展示群 ID
                 title = com.aim.core.common.groupTitle(peer, groupNameCache, memberCount)
                 // 只有服务端明确返回「查不到群」才提示；网络异常不能误报成群不存在
-                if (!dissolved && client != null && g == null) warning = "群聊不存在或你已不在群中"
+                if (online && !dissolved && client != null && g == null) warning = "群聊不存在或你已不在群中"
             } else {
-                var lookupError: Throwable? = null
-                val u = client?.let { c ->
-                    runCatching { c.user.usersInfo(listOf(peer)).firstOrNull() }
-                        .onFailure { lookupError = it }
-                        .getOrNull()
+                if (online) {
+                    var lookupError: Throwable? = null
+                    val u = client?.let { c ->
+                        runCatching { c.user.usersInfo(listOf(peer)).firstOrNull() }
+                            .onFailure { lookupError = it }
+                            .getOrNull()
+                    }
+                    // 网络异常时沿用会话列表里的昵称，不要把「连不上」说成「账号不存在」
+                    if (u == null && client != null && lookupError == null) {
+                        warning = "对方账号不存在或已注销，无法发送消息；请从通讯录选择有效的联系人"
+                    }
+                    title = u?.nickname?.ifBlank { peer }
+                        ?: if (peer == uid) "我" else peer
+                    face = u?.faceURL.orEmpty()
+                } else {
+                    // 离线直接使用本地已有快照，不发起用户资料 RPC。
+                    title = if (peer == uid) "我" else peer
+                    face = ""
                 }
-                // 网络异常时沿用会话列表里的昵称，不要把「连不上」说成「账号不存在」
-                if (u == null && client != null && lookupError == null) {
-                    warning = "对方账号不存在或已注销，无法发送消息；请从通讯录选择有效的联系人"
-                }
-                title = u?.nickname?.ifBlank { peer }
-                    ?: if (peer == uid) "我" else peer
-                face = u?.faceURL.orEmpty()
             }
             val mediaBase = runCatching { settings.serverConfigOnce().apiUrl }.getOrNull().orEmpty()
             var initialUnread = 0
@@ -378,6 +387,9 @@ class ChatViewModel @Inject constructor(
             if (lastSavedDraft == null) lastSavedDraft = savedDraft
             restoreOutbox(uid, peer)
             runCatching { conversationRepo.markRead(conversationID) }
+        } catch (e: CancellationException) {
+            // 页面销毁/重组导致的取消不是业务错误，不写入 error，直接向上传播。
+            throw e
         } catch (e: Throwable) {
             _state.value = _state.value.copy(loading = false, error = sdk.mapError(e).message)
         }

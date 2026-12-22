@@ -13,6 +13,8 @@ import com.aim.core.sdk.AuthRepository
 import com.aim.core.sdk.ConversationRepository
 import com.aim.core.sdk.SessionState
 import com.aim.core.storage.SettingsStore
+import com.aim.feature.profile.AppUpdateState
+import com.aim.feature.profile.UpdateRepository
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -30,6 +32,7 @@ class AppViewModel @Inject constructor(
     conversations: ConversationRepository,
     private val settings: SettingsStore,
     private val sdk: com.aim.core.sdk.AimSdkManager,
+    private val updateRepository: UpdateRepository,
 ) : ViewModel() {
     init {
         viewModelScope.launch {
@@ -63,6 +66,17 @@ class AppViewModel @Inject constructor(
             _sdkCoreVersion.value = runCatching { sdk.sdkCoreVersion() }.getOrDefault(com.aim.core.sdk.AimSdkManager.FALLBACK_SDK_CORE_VERSION)
         }
     }
+
+    /** 关于页版本检测：请求静态 update.json，按构建号/强制更新/跳过版本字段驱动界面。 */
+    val updateState: StateFlow<AppUpdateState> = updateRepository.state
+    fun checkForUpdates() = updateRepository.check(
+        currentBuild = BuildConfig.AIM_BUILD_NUMBER_VALUE,
+        manifestUrl = BuildConfig.AIM_UPDATE_URL,
+    )
+    fun skipUpdateVersion() = updateRepository.skipCurrentVersion()
+    fun dismissUpdateDialog() = updateRepository.dismissDialog()
+    fun reopenUpdateDialog() = updateRepository.reopenUpdate()
+    fun clearUpdateMessage() = updateRepository.clearMessage()
     fun onHomeEntered(userID: String) { auth.onHomeEntered(userID) }
     fun startSingle(peerID: String, video: Boolean) {
         viewModelScope.launch {

@@ -182,6 +182,7 @@ fun ConversationsScreen(
             if (!networkOnline) {
                 com.aim.core.design.components.AimNetworkBanner(
                     if (state.loading && state.items.isNotEmpty()) "当前网络不可用，正在加载本地会话…"
+                    else if (state.items.isNotEmpty()) "当前网络不可用，已显示本地会话记录"
                     else "当前网络不可用，请检查你的网络设置",
                 )
             } else if (state.loading && state.items.isNotEmpty()) {

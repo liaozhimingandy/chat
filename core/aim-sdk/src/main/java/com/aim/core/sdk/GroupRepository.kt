@@ -1,14 +1,18 @@
 package com.aim.core.sdk
 
+import com.aim.core.common.NetworkStatus
 import com.aim.core.model.GroupInfo
 import com.aim.core.model.GroupMember
 import com.aim.core.sdk.event.AimSdkEvent
 import im.aim.sdk.AIMGroupInfo
 import im.aim.sdk.AIMGroupMember
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -85,6 +89,10 @@ class GroupRepository @Inject constructor(
     suspend fun refresh() {
         val uid = sdk.currentUserID()
         if (uid.isBlank()) return
+        if (!NetworkStatus.online.value) {
+            _state.value = _state.value.copy(loading = false)
+            return
+        }
         _state.value = _state.value.copy(loading = _state.value.groups.isEmpty(), error = null)
         try {
             val groups = sdk.ensureClient().im.groups()
@@ -92,15 +100,25 @@ class GroupRepository @Inject constructor(
                 .sortedByDescending { it.createTime }
             if (sdk.currentUserID() != uid) return
             _state.value = GroupsState(loading = false, error = null, groups = groups)
+        } catch (e: CancellationException) {
+            if (!currentCoroutineContext().isActive) throw e
+            if (sdk.currentUserID() == uid) _state.value = _state.value.copy(loading = false)
         } catch (e: Throwable) {
             if (sdk.currentUserID() != uid) return
-            _state.value = _state.value.copy(loading = false, error = sdk.mapError(e).message)
+            _state.value = _state.value.copy(
+                loading = false,
+                error = if (NetworkStatus.online.value) sdk.mapError(e).message else null,
+            )
         }
     }
 
     suspend fun loadDetail(groupID: String) {
         val uid = sdk.currentUserID()
         if (uid.isBlank()) return
+        if (!NetworkStatus.online.value) {
+            _detail.value = _detail.value.copy(loading = false, error = null)
+            return
+        }
         _detail.value = _detail.value.copy(loading = true, error = null)
         try {
             val client = sdk.ensureClient()
@@ -110,9 +128,15 @@ class GroupRepository @Inject constructor(
                 .sortedWith(compareByDescending<GroupMember> { it.roleLevel }.thenBy { it.displayName.uppercase() })
             if (sdk.currentUserID() != uid) return
             _detail.value = GroupDetailState(loading = false, error = null, group = info, members = members)
+        } catch (e: CancellationException) {
+            if (!currentCoroutineContext().isActive) throw e
+            if (sdk.currentUserID() == uid) _detail.value = _detail.value.copy(loading = false)
         } catch (e: Throwable) {
             if (sdk.currentUserID() != uid) return
-            _detail.value = _detail.value.copy(loading = false, error = sdk.mapError(e).message)
+            _detail.value = _detail.value.copy(
+                loading = false,
+                error = if (NetworkStatus.online.value) sdk.mapError(e).message else null,
+            )
         }
     }
 

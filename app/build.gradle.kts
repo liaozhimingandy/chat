@@ -1,5 +1,9 @@
 import java.io.FileInputStream
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import java.util.Properties
+import java.util.TimeZone
 
 plugins {
     id("com.android.application")
@@ -41,6 +45,21 @@ fun appNameOf(fileName: String, fallback: String): String {
 val aimAppNameProd = appNameOf("prod.txt", "AIM")
 val aimAppNameTest = appNameOf("test.txt", "AIM测试版")
 
+/**
+ * 构建号：yyMMddHHmm（如 2612221000），用于关于页展示与版本更新比较。
+ * 默认按构建时刻（Asia/Shanghai）生成；CI 或运维可通过 AIM_BUILD_NUMBER 环境变量覆盖（必须 10 位数字）。
+ */
+val aimBuildNumber: String = (System.getenv("AIM_BUILD_NUMBER") ?: (findProperty("aimBuildNumber") as String?))
+    ?.trim()
+    ?.takeIf { it.matches(Regex("\\d{10}")) }
+    ?: SimpleDateFormat("yyMMddHHmm", Locale.US).apply {
+        timeZone = TimeZone.getTimeZone("Asia/Shanghai")
+    }.format(Date())
+val aimBuildNumberValue: Long = aimBuildNumber.toLongOrNull() ?: 0L
+val aimUpdateUrl: String = System.getenv("AIM_UPDATE_URL")?.trim()
+    ?.takeIf { it.isNotBlank() }
+    ?: "https://www.alsoapp.com/static/im/update.json"
+
 android {
     namespace = "com.alsoapp.im"
     compileSdk = 36
@@ -52,6 +71,9 @@ android {
         versionName = rootProject.extra["aimVersionName"] as String
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         buildConfigField("String", "AIM_APP_VERSION", "\"${rootProject.extra["aimVersionName"]}\"")
+        buildConfigField("String", "AIM_BUILD_NUMBER", "\"$aimBuildNumber\"")
+        buildConfigField("long", "AIM_BUILD_NUMBER_VALUE", "${aimBuildNumberValue}L")
+        buildConfigField("String", "AIM_UPDATE_URL", "\"$aimUpdateUrl\"")
         buildConfigField("String", "AIM_DEFAULT_API", "\"https://api-im.alsoapp.com\"")
         buildConfigField("String", "AIM_DEFAULT_WS", "\"wss://api-ws.alsoapp.com\"")
         buildConfigField("String", "AIM_DEFAULT_BROKER", "\"https://api-im.alsoapp.com\"")
