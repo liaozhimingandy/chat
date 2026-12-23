@@ -20,18 +20,31 @@ import com.aim.core.model.ChatMessage
 import com.aim.core.model.ContentTypes
 import com.aim.core.model.ConversationIds
 import com.aim.core.model.Friend
+import com.aim.core.model.GroupMember
+import com.aim.core.model.MentionElem
+import com.aim.core.model.MentionTypes
 import com.aim.core.model.MessageBody
 import com.aim.core.model.MessageContent
 import com.aim.core.model.MessageRevokePolicy
 import com.aim.core.model.MessageStatus
 import com.aim.core.model.OutboxEntry
+import com.aim.core.model.ReactionProtocol
+import com.aim.core.model.ReactionSummary
+import com.aim.core.model.ReactorUser
+import com.aim.core.model.StickerAsset
+import com.aim.core.model.StickerFavorite
+import com.aim.core.model.StickerPack
+import com.aim.core.model.StickerPayload
+import com.aim.core.model.StickerRecent
 import com.aim.core.sdk.AimSdkManager
 import com.aim.core.sdk.AuthRepository
 import com.aim.core.sdk.ContactRepository
 import com.aim.core.sdk.ConversationRepository
 import com.aim.core.sdk.MediaRepository
 import com.aim.core.sdk.MessageRepository
+import com.aim.core.sdk.ReactionRepository
 import com.aim.core.sdk.SessionState
+import com.aim.core.sdk.StickerRepository
 import com.aim.core.sdk.event.AimSdkEvent
 import com.aim.core.storage.SettingsStore
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -47,6 +60,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.util.UUID
@@ -106,6 +120,46 @@ data class ChatUiState(
     val searchScannedAll: Boolean = false,
     /** 聊天背景：0 = 跟随主题，其余为预设背景索引 */
     val chatBackground: Int = 0,
+    /** 群聊 @ 选择器与已选 Mention（start/length 为 UTF-16 偏移） */
+    val mentionMembers: List<GroupMember> = emptyList(),
+    val mentionPickerOpen: Boolean = false,
+    val mentionQuery: String = "",
+    val mentionCanAtAll: Boolean = false,
+    val draftMentions: List<MentionElem> = emptyList(),
+    /** 从会话 @ 提醒进入时待定位的消息 key */
+    val jumpToMessageKey: String = "",
+    /** 跨平台 Sticker 系统（真实服务端数据 + 按账号隔离缓存） */
+    val stickerCatalog: List<StickerPack> = emptyList(),
+    val installedStickerPacks: List<StickerPack> = emptyList(),
+    val stickerFavorites: List<StickerFavorite> = emptyList(),
+    val stickerRecents: List<StickerRecent> = emptyList(),
+    val stickerTab: String = "emoji", // emoji / recent / favorites / packs / discover
+    val stickerActivePackID: String = "",
+    val stickerLoading: Boolean = false,
+    val stickerError: String? = null,
+    /** 无网络但本机有已下载的表情包快照时为 true（离线可用） */
+    val stickerOffline: Boolean = false,
+    /** key = "assetID" 或 "assetID|thumb" -> 本地缓存文件绝对路径；空串表示失败，界面降级 */
+    val stickerFiles: Map<String, String> = emptyMap(),
+    val stickerFailed: Set<String> = emptySet(),
+    val stickerSending: Set<String> = emptySet(),
+    val stickerPreview: StickerAsset? = null,
+    val stickerCacheBytes: Long = 0L,
+    /** Reaction：key = clientMsgID ?: serverMsgID -> 该消息的回应汇总（服务端为准，乐观更新会短暂覆盖） */
+    val reactions: Map<String, List<ReactionSummary>> = emptyMap(),
+    /** 正在提交的 "msgKey|emoji"，用于阻止重复点击 */
+    val reactionBusy: Set<String> = emptySet(),
+    /** 「谁回应了」弹层 */
+    val reactorSheet: ReactorSheet? = null,
+)
+
+/** 「谁回应了」弹层状态：用户资料来自服务端 usersInfo，不填充任何本地假用户。 */
+data class ReactorSheet(
+    val messageKey: String = "",
+    val emoji: String = "",
+    val loading: Boolean = true,
+    val users: List<ReactorUser> = emptyList(),
+    val error: String? = null,
 )
 
 @HiltViewModel
@@ -118,6 +172,8 @@ class ChatViewModel @Inject constructor(
     private val dissolvedRegistry: com.aim.core.sdk.GroupDissolvedRegistry,
     private val contactsRepo: ContactRepository,
     private val mediaRepo: MediaRepository,
+    private val stickerRepo: StickerRepository,
+    private val reactionRepo: ReactionRepository,
     private val settings: SettingsStore,
     private val outbox: ChatOutboxDispatcher,
     @ApplicationContext private val context: Context,
@@ -141,6 +197,13 @@ class ChatViewModel @Inject constructor(
     // 群名与人数：改备注后要用它们重新拼标题「备注（人数）」
     private var groupNameCache: String = ""
     private var groupCountCache: Int = 0
+    private var mentionTriggerIndex: Int = -1
+    private var mentionMembersCache: List<GroupMember> = emptyList()
+    private val stickerLoadsInFlight = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+    /** 表情点击防抖：同一张表情短时间连点只发一条 */
+    private val lastStickerSentAt = java.util.concurrent.ConcurrentHashMap<String, Long>()
+    /** 防止重复触发整包预下载 */
+    private val stickerPrefetchStarted = java.util.concurrent.atomic.AtomicBoolean(false)
 
     init {
         // 打开被「不显示」的会话时恢复显示，避免用户进入后又从列表消失
@@ -184,11 +247,23 @@ class ChatViewModel @Inject constructor(
                 if (result.conversationID != conversationID || result.accountID != me) return@collect
                 when (result) {
                     is OutboxResult.Success -> {
+                        val payload = pendingPayloads[result.localID]
                         val relevant = pendingContents.containsKey(result.localID) ||
                             _state.value.messages.any { it.clientMsgID == result.localID }
                         if (!relevant) return@collect
                         pendingPayloads.remove(result.localID)
                         replacePendingWithSent(result.localID, result.message)
+                        if (payload is OutgoingPayload.Sticker) {
+                            val asset = payload.asset
+                            _state.update { st ->
+                                st.copy(
+                                    stickerRecents = listOf(StickerRecent(asset, usedAt = "", useCount = 1)) +
+                                        st.stickerRecents.filterNot { it.asset.assetID == asset.assetID },
+                                    stickerSending = st.stickerSending - asset.assetID,
+                                )
+                            }
+                            runCatching { stickerRepo.reportRecent(asset) }
+                        }
                         _state.update {
                             it.copy(
                                 sendProgress = it.sendProgress - result.localID,
@@ -211,9 +286,13 @@ class ChatViewModel @Inject constructor(
                         }
                     }
                     is OutboxResult.Failure -> {
-                        val exists = pendingPayloads[result.localID] != null ||
+                        val payload = pendingPayloads[result.localID]
+                        val exists = payload != null ||
                             _state.value.messages.any { it.clientMsgID == result.localID }
                         if (!exists) return@collect
+                        if (payload is OutgoingPayload.Sticker) {
+                            _state.update { st -> st.copy(stickerSending = st.stickerSending - payload.asset.assetID) }
+                        }
                         updateLocalMessage(result.localID) { it.copy(status = MessageStatus.FAILED) }
                         _state.update {
                             val hasPayload = pendingPayloads[result.localID] != null
@@ -228,6 +307,7 @@ class ChatViewModel @Inject constructor(
             }
         }
         viewModelScope.launch { loadInfoAndHistory() }
+        viewModelScope.launch { loadStickerState() }
         viewModelScope.launch {
             sdk.events.collect { event ->
                 when (event) {
@@ -351,6 +431,7 @@ class ChatViewModel @Inject constructor(
             var savedDraft = ""
             var muted = false
             var pinned = false
+            var initialGroupAtType = 0
             runCatching {
                 conversationRepo.refresh()
                 conversationRepo.state.value.items.firstOrNull { it.conversationID == conversationID }
@@ -359,6 +440,7 @@ class ChatViewModel @Inject constructor(
                 savedDraft = item.draft
                 muted = item.muted
                 pinned = item.isPinned
+                initialGroupAtType = item.groupAtType
                 // 离线拿不到对方资料时，用会话列表里的昵称补上标题
                 if (title == peer && item.title.isNotBlank()) {
                     title = item.title
@@ -373,6 +455,13 @@ class ChatViewModel @Inject constructor(
             val messages = page.messages
             oldestLoadedCursor = page.nextCursor
             val divider = if (initialUnread > 0) (messages.size - initialUnread).coerceAtLeast(0) else -1
+            val jumpKey = if (isGroup && initialGroupAtType in 1..3) {
+                messages.lastOrNull { msg ->
+                    msg.contentType == ContentTypes.AT_TEXT && runCatching {
+                        (msg.body as? MessageBody.AtText)?.mentions?.any { it.isAll || it.userID == uid } == true
+                    }.getOrDefault(false)
+                }?.let { it.clientMsgID.ifBlank { it.serverMsgID } }.orEmpty()
+            } else ""
             val adoptedDraft = _state.value.draft.ifBlank { savedDraft }
             _state.update { it.copy(
                 isGroup = isGroup, peerID = peer, title = title, faceURL = face, memberCount = memberCount,
@@ -383,7 +472,11 @@ class ChatViewModel @Inject constructor(
                 muted = muted, isPinned = pinned,
                 mediaBaseUrl = mediaBase.ifBlank { it.mediaBaseUrl },
                 notice = warning,
+                jumpToMessageKey = jumpKey,
             ) }
+            if (isGroup && !dissolved) loadMentionMembers()
+            // 打开会话即同步一次回应汇总（一次请求覆盖最近 100 条消息，不逐条轮询）
+            runCatching { syncReactionsNow() }
             if (lastSavedDraft == null) lastSavedDraft = savedDraft
             restoreOutbox(uid, peer)
             runCatching { conversationRepo.markRead(conversationID) }
@@ -444,7 +537,7 @@ class ChatViewModel @Inject constructor(
     }
 
     private fun isAlreadyDelivered(entry: OutboxEntry, server: List<ChatMessage>, uid: String): Boolean {
-        if (entry.kind != "text" && entry.kind != "quote" && entry.kind != "location") return false
+        if (entry.kind != "text" && entry.kind != "atText" && entry.kind != "quote" && entry.kind != "location") return false
         val localContentType = contentTypeOf(entry.kind)
         val preview = runCatching {
             MessageContent.preview(
@@ -464,6 +557,7 @@ class ChatViewModel @Inject constructor(
     }
 
     private fun contentTypeOf(kind: String): Int = when (kind) {
+        "atText" -> ContentTypes.AT_TEXT
         "quote" -> ContentTypes.QUOTE
         "image" -> ContentTypes.PICTURE
         "video" -> ContentTypes.VIDEO
@@ -471,6 +565,7 @@ class ChatViewModel @Inject constructor(
         "location" -> ContentTypes.LOCATION
         "card" -> ContentTypes.CARD
         "voice" -> ContentTypes.VOICE
+        "sticker" -> ContentTypes.CUSTOM
         else -> ContentTypes.TEXT
     }
 
@@ -495,16 +590,53 @@ class ChatViewModel @Inject constructor(
 
     private fun outboxPayloadOf(entry: OutboxEntry): OutgoingPayload? = when (entry.kind) {
         "text" -> OutgoingPayload.Text(entry.text)
+        "atText" -> runCatching {
+            val o = JSONObject(entry.content)
+            val arr = o.optJSONArray("mentions")
+            val mentions = mutableListOf<MentionElem>()
+            if (arr != null) {
+                for (i in 0 until arr.length()) {
+                    val m = arr.optJSONObject(i) ?: continue
+                    val type = m.optString("type")
+                    if (type != MentionTypes.USER && type != MentionTypes.ALL) continue
+                    mentions += MentionElem(
+                        type = type,
+                        userID = m.optString("userID"),
+                        displayName = m.optString("displayName"),
+                        start = m.optInt("start", -1),
+                        length = m.optInt("length", 0),
+                        order = m.optInt("order", i),
+                    )
+                }
+            }
+            if (mentions.isEmpty()) null else OutgoingPayload.AtText(entry.text, mentions.sortedBy { it.order }, entry.quoted)
+        }.getOrNull()
         "quote" -> entry.quoted?.let { OutgoingPayload.Quote(entry.text, it) }
         "image" -> entry.uri.takeIf { it.isNotBlank() }?.let { OutgoingPayload.Image(Uri.parse(it), entry.fileName) }
         "video" -> entry.uri.takeIf { it.isNotBlank() }?.let { OutgoingPayload.Video(Uri.parse(it), entry.fileName) }
         "file" -> entry.uri.takeIf { it.isNotBlank() }?.let { OutgoingPayload.FileAttachment(Uri.parse(it), entry.fileName) }
-        "location" -> OutgoingPayload.Location(entry.text, entry.longitude, entry.latitude)
+        "location" -> runCatching {
+            // 位置消息的扩展信息（名称/地址/精度/坐标系）随 outbox content 持久化，
+            // 重试时按原值恢复，绝不重新定位、也不重新换算坐标。
+            val o = JSONObject(entry.content)
+            OutgoingPayload.Location(
+                description = entry.text,
+                longitude = entry.longitude,
+                latitude = entry.latitude,
+                name = o.optString("name"),
+                address = o.optString("address"),
+                horizontalAccuracy = o.optDouble("horizontalAccuracy", 0.0),
+                coordinateSystem = o.optString("coordinateSystem", "WGS84"),
+            )
+        }.getOrNull()
         "card" -> runCatching {
             val o = JSONObject(entry.content)
             OutgoingPayload.Card(o.optString("userID"), o.optString("nickname"), o.optString("faceURL"))
         }.getOrNull()?.takeIf { it.userID.isNotBlank() }
         "voice" -> if (entry.localPath.isNotBlank()) OutgoingPayload.Voice(File(entry.localPath), entry.duration) else null
+        "sticker" -> runCatching {
+            StickerAsset.fromJson(JSONObject(entry.text))
+        }.getOrNull()?.takeIf { it.assetID.isNotBlank() }?.let { OutgoingPayload.Sticker(it) }
         else -> null
     }
 
@@ -670,6 +802,139 @@ class ChatViewModel @Inject constructor(
         viewModelScope.launch {
             _state.value = _state.value.copy(loading = _state.value.messages.isEmpty(), error = null)
             if (_state.value.messages.isEmpty()) loadInfoAndHistory() else refreshLatest()
+            runCatching { syncReactionsNow() }
+        }
+    }
+
+    // ---------------------------------------------------------------- Reaction
+
+    /** 当前会话里可回应的消息 key（clientMsgID 优先，与服务端 serverMsgID 一一对应）。 */
+    private fun reactionKey(msg: ChatMessage): String = msg.clientMsgID.ifBlank { msg.serverMsgID }
+
+    private fun reactionsOf(key: String): List<ReactionSummary> = _state.value.reactions[key].orEmpty()
+
+    /**
+     * 拉取当前已加载消息的回应汇总（打开会话、下拉刷新时调用）。
+     * 一次最多 100 条，不做「每条消息各请求一次」的无节制轮询。
+     */
+    fun syncReactions() {
+        viewModelScope.launch { syncReactionsNow() }
+    }
+
+    private suspend fun syncReactionsNow() {
+        val ids = _state.value.messages
+            .filter { it.serverMsgID.isNotBlank() && !it.isRevoked }
+            .map { it.serverMsgID }
+            .distinct()
+            .takeLast(100)
+        if (ids.isEmpty()) return
+        val result = runCatching { reactionRepo.list(conversationID, ids) }.getOrNull() ?: return
+        if (result.isEmpty()) return
+        _state.update { st ->
+            val merged = st.reactions.toMutableMap()
+            result.forEach { (serverID, list) ->
+                val key = st.messages.firstOrNull { it.serverMsgID == serverID }
+                    ?.let { reactionKey(it) } ?: serverID
+                if (list.isEmpty()) merged.remove(key) else merged[key] = list
+            }
+            st.copy(reactions = merged)
+        }
+    }
+
+    /**
+     * 点击长按快捷栏或气泡下的 Chip：先乐观更新，再以服务端返回覆盖；失败回滚并提示。
+     * 同一个 "消息|emoji" 在请求未结束前不接受第二次点击，避免连点导致人数错乱。
+     */
+    fun toggleReaction(msg: ChatMessage, emoji: String) {
+        if (!ReactionProtocol.isAllowed(emoji)) {
+            showNotice("不支持的表情")
+            return
+        }
+        if (!ReactionProtocol.canReact(msg.serverMsgID, msg.isRevoked)) {
+            showNotice(if (msg.isRevoked) "已撤回的消息不能回应" else "消息还未同步到服务端，稍后再试")
+            return
+        }
+        val key = reactionKey(msg)
+        val busyKey = "$key|$emoji"
+        if (busyKey in _state.value.reactionBusy) return
+        val prev = reactionsOf(key)
+        val action = ReactionProtocol.nextAction(prev, emoji, me)
+        val optimistic = ReactionProtocol.apply(prev, emoji, me, action)
+        _state.update {
+            it.copy(
+                reactions = it.reactions + (key to optimistic),
+                reactionBusy = it.reactionBusy + busyKey,
+            )
+        }
+        viewModelScope.launch {
+            runCatching { reactionRepo.toggle(conversationID, msg.serverMsgID, emoji, action) }
+                .onSuccess { server ->
+                    _state.update {
+                        it.copy(
+                            reactions = it.reactions + (key to server),
+                            reactionBusy = it.reactionBusy - busyKey,
+                        )
+                    }
+                }
+                .onFailure { e ->
+                    val message = sdk.mapError(e).message
+                    _state.update {
+                        it.copy(
+                            reactions = if (prev.isEmpty()) it.reactions - key else it.reactions + (key to prev),
+                            reactionBusy = it.reactionBusy - busyKey,
+                        )
+                    }
+                    showNotice("回应失败：$message")
+                }
+            // 保持「谁回应了」弹层与最新人数一致
+            val sheet = _state.value.reactorSheet
+            if (sheet != null && sheet.messageKey == key && sheet.emoji == emoji) {
+                loadReactors(key, emoji, msg.serverMsgID)
+            }
+        }
+    }
+
+    /** 打开「谁回应了」：先刷新该消息最新汇总，再用真实用户资料补齐头像与昵称。 */
+    fun openReactors(msg: ChatMessage, emoji: String) {
+        val key = reactionKey(msg)
+        if (msg.serverMsgID.isBlank()) return
+        _state.update { it.copy(reactorSheet = ReactorSheet(messageKey = key, emoji = emoji, loading = true)) }
+        viewModelScope.launch { loadReactors(key, emoji, msg.serverMsgID) }
+    }
+
+    fun closeReactors() {
+        _state.update { it.copy(reactorSheet = null) }
+    }
+
+    /** 「谁回应了」加载失败后的重试：按弹层记录的消息 key 找回消息重新拉取。 */
+    fun retryReactors() {
+        val sheet = _state.value.reactorSheet ?: return
+        val msg = _state.value.messages.firstOrNull { reactionKey(it) == sheet.messageKey } ?: return
+        openReactors(msg, sheet.emoji)
+    }
+
+    private suspend fun loadReactors(key: String, emoji: String, serverMsgID: String) {
+        val refreshed = runCatching { reactionRepo.list(conversationID, listOf(serverMsgID)) }
+        refreshed.onSuccess { map ->
+            val list = map[serverMsgID]
+            if (list != null) _state.update { it.copy(reactions = it.reactions + (key to list)) }
+        }
+        val listError = refreshed.exceptionOrNull()
+        val summary = reactionsOf(key).firstOrNull { it.emoji == emoji }
+        if (summary == null || summary.userIDs.isEmpty()) {
+            _state.update {
+                it.copy(reactorSheet = it.reactorSheet?.copy(loading = false, users = emptyList(), error = if (listError != null) sdk.mapError(listError).message else null))
+            }
+            return
+        }
+        val profiles = runCatching { sdk.ensureClient().user.usersInfo(summary.userIDs) }.getOrNull().orEmpty()
+        val byID = profiles.associateBy { it.userID }
+        val users = summary.userIDs.map { uid ->
+            val p = byID[uid]
+            ReactorUser(uid, p?.nickname.orEmpty(), p?.faceURL.orEmpty(), emoji)
+        }
+        _state.update {
+            it.copy(reactorSheet = it.reactorSheet?.copy(loading = false, users = users, error = null))
         }
     }
 
@@ -693,12 +958,481 @@ class ChatViewModel @Inject constructor(
     }
 
     fun onInputChange(text: String) {
-        _state.value = _state.value.copy(draft = text, notice = null)
+        val old = _state.value
+        val mentions = reconcileMentions(text, old.draftMentions)
+        val typingAt = old.isGroup && !old.groupDissolved && text.length > old.draft.length && text.endsWith("@")
+        val pickerOpen = if (typingAt) true else if (old.mentionPickerOpen) false else old.mentionPickerOpen
+        if (typingAt) {
+            mentionTriggerIndex = text.lastIndex
+            if (mentionMembersCache.isEmpty()) loadMentionMembers()
+        } else if (old.mentionPickerOpen && pickerOpen.not()) {
+            mentionTriggerIndex = -1
+        }
+        _state.value = old.copy(
+            draft = text,
+            draftMentions = mentions,
+            mentionPickerOpen = pickerOpen,
+            mentionQuery = if (pickerOpen) old.mentionQuery else "",
+            notice = null,
+        )
+        scheduleDraftSave(text)
+    }
+
+    private fun scheduleDraftSave(text: String) {
         draftSaveJob?.cancel()
         draftSaveJob = viewModelScope.launch {
             delay(250)
             runCatching { conversationRepo.saveDraft(conversationID, text) }
                 .onSuccess { if (_state.value.draft == text) lastSavedDraft = text }
+        }
+    }
+
+    private fun loadMentionMembers() {
+        val gid = _state.value.peerID.ifBlank { ConversationIds.groupIdOf(conversationID) }
+        if (gid.isBlank()) return
+        viewModelScope.launch {
+            val uid = me
+            val raw = runCatching { sdk.ensureClient().im.groupMembers(gid) }.getOrNull().orEmpty()
+            val members = raw.map {
+                GroupMember(
+                    groupID = it.groupID,
+                    userID = it.userID,
+                    nickname = it.nickname,
+                    faceURL = it.faceURL,
+                    roleLevel = it.roleLevel,
+                    joinTime = it.joinTime,
+                    muteEndTime = it.muteEndTime,
+                )
+            }
+            mentionMembersCache = members
+            val myRole = members.firstOrNull { it.userID == uid }?.roleLevel ?: 0
+            if (uid.isBlank()) return@launch
+            _state.update {
+                it.copy(
+                    mentionMembers = members.filter { m -> m.userID != uid },
+                    mentionCanAtAll = myRole >= 60,
+                )
+            }
+        }
+    }
+
+    fun openMentionPicker() {
+        val st = _state.value
+        if (!st.isGroup || st.groupDissolved) return
+        mentionTriggerIndex = -1
+        _state.update { it.copy(mentionPickerOpen = true, mentionQuery = "", showEmoji = false, attachmentMenuOpen = false, notice = null) }
+        if (mentionMembersCache.isEmpty()) loadMentionMembers()
+    }
+
+    fun closeMentionPicker() {
+        mentionTriggerIndex = -1
+        _state.update { it.copy(mentionPickerOpen = false, mentionQuery = "") }
+    }
+
+    fun setMentionQuery(query: String) {
+        _state.update { it.copy(mentionQuery = query) }
+    }
+
+    fun selectMention(type: String, userID: String, displayName: String) {
+        val st = _state.value
+        if (type == MentionTypes.ALL && !st.mentionCanAtAll) {
+            _state.update { it.copy(notice = "只有群主和管理员可以@所有人") }
+            return
+        }
+        if (st.draftMentions.size >= MentionTypes.MAX_COUNT) {
+            _state.update { it.copy(notice = "单条消息最多@${MentionTypes.MAX_COUNT}位成员") }
+            return
+        }
+        val duplicated = if (type == MentionTypes.ALL) st.draftMentions.any { it.isAll }
+        else st.draftMentions.any { !it.isAll && it.userID == userID }
+        if (duplicated) {
+            _state.update { it.copy(mentionPickerOpen = false, mentionQuery = "", notice = "已经@过该成员") }
+            mentionTriggerIndex = -1
+            return
+        }
+        val name = if (type == MentionTypes.ALL) MentionTypes.ALL_NAME else displayName.trim().ifBlank { userID }
+        if (type != MentionTypes.ALL && userID.isBlank()) return
+        val label = "@$name"
+        val text = st.draft
+        val trigger = mentionTriggerIndex
+        val triggered = trigger in text.indices && text[trigger] == '@'
+        val before = if (triggered) text.substring(0, trigger) else {
+            val sep = if (text.isEmpty() || text.last().isWhitespace()) "" else " "
+            text + sep
+        }
+        val after = if (triggered) text.substring(trigger + 1) else ""
+        val start = before.length
+        val newText = before + label + " " + after
+        val elem = MentionElem(
+            type = type,
+            userID = if (type == MentionTypes.ALL) "" else userID,
+            displayName = name,
+            start = start,
+            length = label.length,
+        )
+        val mentions = (st.draftMentions + elem)
+            .sortedBy { it.start }
+            .mapIndexed { index, m -> m.copy(order = index) }
+        mentionTriggerIndex = -1
+        _state.update {
+            it.copy(
+                draft = newText,
+                draftMentions = mentions,
+                mentionPickerOpen = false,
+                mentionQuery = "",
+                showEmoji = false,
+                attachmentMenuOpen = false,
+                notice = null,
+            )
+        }
+        scheduleDraftSave(newText)
+    }
+
+    fun consumeJumpToMessage() {
+        _state.update { it.copy(jumpToMessageKey = "") }
+    }
+
+    private fun reconcileMentions(text: String, mentions: List<MentionElem>): List<MentionElem> {
+        val seen = mutableSetOf<String>()
+        return mentions.filter { m ->
+            if (m.start < 0 || m.length <= 0 || m.end > text.length) return@filter false
+            if (m.isAll) m.userID.isBlank() && text.substring(m.start, m.end) == m.label
+            else m.userID.isNotBlank() && text.substring(m.start, m.end) == m.label
+        }.sortedBy { it.start }
+            .filter { m -> seen.add(if (m.isAll) MentionTypes.ALL_TAG else m.userID) }
+            .take(MentionTypes.MAX_COUNT)
+            .mapIndexed { index, m -> m.copy(order = index) }
+    }
+
+    // ---------------------------------------------------------------------
+    // Sticker system (cross-platform catalog, favorites, recents, cache)
+    // ---------------------------------------------------------------------
+
+    /**
+     * 表情面板加载：先读本机快照（离线立刻可用），再拉服务端刷新并回写快照。
+     * 网络失败时保留本机快照，只提示「离线」，绝不清空已下载的表情包。
+     */
+    fun loadStickerState() {
+        viewModelScope.launch {
+            _state.update { it.copy(stickerLoading = true, stickerError = null) }
+            val snapshot = runCatching { stickerRepo.loadSnapshot() }.getOrNull()
+            if (snapshot != null && _state.value.installedStickerPacks.isEmpty() && _state.value.stickerCatalog.isEmpty()) {
+                applyStickerSnapshot(snapshot, offline = false, keepCurrentWhenEmpty = true)
+            }
+            val catalog = runCatching { stickerRepo.listPacks() }.getOrNull()
+            val installed = runCatching { stickerRepo.installedPacks() }.getOrNull()
+            val favorites = runCatching { stickerRepo.favorites() }.getOrNull()
+            val recents = runCatching { stickerRepo.recent() }.getOrNull()
+            val cacheBytes = runCatching { stickerRepo.cacheUsageBytes() }.getOrDefault(0L)
+            val networkOk = catalog != null || installed != null || favorites != null || recents != null
+            val hadLocal = snapshot != null &&
+                (snapshot.installed.isNotEmpty() || snapshot.catalog.isNotEmpty() || snapshot.favorites.isNotEmpty())
+            if (networkOk) {
+                val merged = StickerRepository.StickerSnapshot(
+                    catalog = catalog ?: snapshot?.catalog.orEmpty(),
+                    installed = installed ?: snapshot?.installed.orEmpty(),
+                    favorites = favorites ?: snapshot?.favorites.orEmpty(),
+                    recents = recents ?: snapshot?.recents.orEmpty(),
+                )
+                applyStickerSnapshot(merged, offline = false)
+                _state.update { it.copy(stickerCacheBytes = cacheBytes, stickerLoading = false, stickerError = null) }
+                runCatching { stickerRepo.saveSnapshot(merged) }
+                prefetchInstalledPacks()
+            } else {
+                _state.update {
+                    it.copy(
+                        stickerLoading = false,
+                        stickerOffline = hadLocal,
+                        stickerError = if (hadLocal) null else "表情包服务暂不可用（无网络且本机没有缓存）",
+                    )
+                }
+            }
+        }
+    }
+
+    private fun applyStickerSnapshot(
+        snapshot: StickerRepository.StickerSnapshot,
+        offline: Boolean,
+        keepCurrentWhenEmpty: Boolean = false,
+    ) {
+        val current = _state.value
+        val catalog = if (keepCurrentWhenEmpty && snapshot.catalog.isEmpty()) current.stickerCatalog else snapshot.catalog
+        val installed = if (keepCurrentWhenEmpty && snapshot.installed.isEmpty()) current.installedStickerPacks else snapshot.installed
+        val favorites = if (keepCurrentWhenEmpty && snapshot.favorites.isEmpty()) current.stickerFavorites else snapshot.favorites
+        val recents = if (keepCurrentWhenEmpty && snapshot.recents.isEmpty()) current.stickerRecents else snapshot.recents
+        val active = current.stickerActivePackID.ifBlank {
+            installed.firstOrNull()?.packID ?: catalog.firstOrNull()?.packID.orEmpty()
+        }
+        _state.update {
+            it.copy(
+                stickerCatalog = catalog,
+                installedStickerPacks = installed,
+                stickerFavorites = favorites,
+                stickerRecents = recents,
+                stickerActivePackID = active,
+                stickerOffline = offline,
+            )
+        }
+    }
+
+    /** 后台把已安装表情包的原始素材全部落到本机，保证断网也能看、能发。 */
+    private fun prefetchInstalledPacks() {
+        if (!stickerPrefetchStarted.compareAndSet(false, true)) return
+        viewModelScope.launch {
+            val packs = _state.value.installedStickerPacks
+            packs.forEach { pack ->
+                val full = if (pack.stickers.isEmpty()) {
+                    runCatching { stickerRepo.packDetail(pack.packID) }.getOrNull() ?: pack
+                } else pack
+                runCatching { stickerRepo.ensurePackDownloaded(full) }
+                val bytes = runCatching { stickerRepo.cacheUsageBytes() }.getOrDefault(0L)
+                _state.update { it.copy(stickerCacheBytes = bytes) }
+            }
+            stickerPrefetchStarted.set(false)
+        }
+    }
+
+    fun selectStickerTab(tab: String) {
+        _state.update { it.copy(stickerTab = tab, stickerError = null) }
+        if (tab == "packs" || tab == "recent" || tab == "favorites") {
+            viewModelScope.launch { refreshStickerUserState() }
+        }
+    }
+
+    fun selectStickerPack(packID: String) {
+        _state.update { it.copy(stickerActivePackID = packID, stickerTab = "packs") }
+        val existing = _state.value.installedStickerPacks.firstOrNull { it.packID == packID }
+        if (existing == null || existing.stickers.isEmpty()) {
+            viewModelScope.launch {
+                runCatching { stickerRepo.packDetail(packID) }.getOrNull()?.let { pack ->
+                    _state.update { s ->
+                        val exists = s.installedStickerPacks.any { it.packID == packID }
+                        s.copy(installedStickerPacks = if (exists) s.installedStickerPacks else s.installedStickerPacks + pack)
+                    }
+                }
+            }
+        }
+    }
+
+    private suspend fun refreshStickerUserState() {
+        var installedNow: List<StickerPack>? = null
+        runCatching { stickerRepo.installedPacks() }.getOrNull()?.let { installed ->
+            installedNow = installed
+            _state.update { it.copy(installedStickerPacks = installed) }
+        }
+        var favoritesNow: List<StickerFavorite>? = null
+        runCatching { stickerRepo.favorites() }.getOrNull()?.let { favs ->
+            favoritesNow = favs
+            _state.update { it.copy(stickerFavorites = favs) }
+        }
+        var recentsNow: List<StickerRecent>? = null
+        runCatching { stickerRepo.recent() }.getOrNull()?.let { recent ->
+            recentsNow = recent
+            _state.update { it.copy(stickerRecents = recent) }
+        }
+        // 任何一次成功都要刷新本机快照，保证下次离线可用；同时清掉「离线」提示
+        if (installedNow != null || favoritesNow != null || recentsNow != null) {
+            _state.update { it.copy(stickerOffline = false, stickerError = null) }
+            val st = _state.value
+            runCatching {
+                stickerRepo.saveSnapshot(
+                    StickerRepository.StickerSnapshot(
+                        catalog = st.stickerCatalog,
+                        installed = installedNow ?: st.installedStickerPacks,
+                        favorites = favoritesNow ?: st.stickerFavorites,
+                        recents = recentsNow ?: st.stickerRecents,
+                    ),
+                )
+            }
+        }
+    }
+
+    fun addStickerPack(packID: String) {
+        if (packID.isBlank()) return
+        viewModelScope.launch {
+            runCatching { stickerRepo.addPack(packID) }
+                .onSuccess { pack ->
+                    refreshStickerUserState()
+                    if (pack != null && pack.stickers.isNotEmpty()) {
+                        _state.update { s ->
+                            s.copy(
+                                installedStickerPacks = s.installedStickerPacks.filterNot { it.packID == packID } + pack,
+                                stickerActivePackID = packID,
+                                notice = "已添加「${pack.name}」",
+                            )
+                        }
+                        // 立即把整包素材缓存到本机，之后断网也能用
+                        prefetchInstalledPacks()
+                    } else {
+                        _state.update { it.copy(notice = "已添加表情包") }
+                        prefetchInstalledPacks()
+                    }
+                }
+                .onFailure { _state.update { s -> s.copy(stickerError = sdk.mapError(it).message) } }
+        }
+    }
+
+    /** Removing a pack only changes this account's installation; historical messages stay renderable. */
+    fun removeStickerPack(packID: String) {
+        if (packID.isBlank()) return
+        viewModelScope.launch {
+            runCatching { stickerRepo.removePack(packID) }
+                .onSuccess {
+                    _state.update { s ->
+                        val next = s.installedStickerPacks.filterNot { it.packID == packID }
+                        s.copy(
+                            installedStickerPacks = next,
+                            stickerActivePackID = if (s.stickerActivePackID == packID) next.firstOrNull()?.packID.orEmpty() else s.stickerActivePackID,
+                            notice = "已移除表情包，历史消息仍可正常显示",
+                        )
+                    }
+                }
+                .onFailure { _state.update { s -> s.copy(stickerError = sdk.mapError(it).message) } }
+        }
+    }
+
+    fun moveStickerPack(packID: String, up: Boolean) {
+        val current = _state.value.installedStickerPacks.map { it.packID }.toMutableList()
+        val idx = current.indexOf(packID)
+        val target = if (up) idx - 1 else idx + 1
+        if (idx < 0 || target !in current.indices) return
+        val tmp = current[idx]; current[idx] = current[target]; current[target] = tmp
+        viewModelScope.launch {
+            runCatching { stickerRepo.reorderPacks(current) }
+                .onSuccess { refreshStickerUserState() }
+                .onFailure { _state.update { s -> s.copy(stickerError = sdk.mapError(it).message) } }
+        }
+    }
+
+    fun toggleStickerFavorite(asset: StickerAsset) {
+        val exists = _state.value.stickerFavorites.any { it.asset.assetID == asset.assetID }
+        viewModelScope.launch {
+            runCatching {
+                if (exists) stickerRepo.removeFavorite(asset.assetID) else stickerRepo.addFavorite(asset)
+            }.onSuccess {
+                refreshStickerUserState()
+                _state.update { it.copy(notice = if (exists) "已取消收藏" else "已收藏为表情") }
+            }.onFailure { _state.update { s -> s.copy(stickerError = sdk.mapError(it).message) } }
+        }
+    }
+
+    fun previewSticker(asset: StickerAsset?) {
+        _state.update { it.copy(stickerPreview = asset) }
+    }
+
+    /** Ensures a sticker asset (original or thumbnail) is cached locally; safe to call repeatedly. */
+    fun ensureStickerCached(assetID: String, format: String, thumbnail: Boolean = false, sha256: String = "") {
+        if (assetID.isBlank()) return
+        val key = stickerKey(assetID, thumbnail)
+        if (_state.value.stickerFiles.containsKey(key) || !stickerLoadsInFlight.add(key)) return
+        viewModelScope.launch {
+            runCatching { stickerRepo.cachedAsset(assetID, format, thumbnail, sha256) }
+                .onSuccess { file ->
+                    _state.update { s ->
+                        s.copy(
+                            stickerFiles = s.stickerFiles + (key to file.absolutePath),
+                            stickerFailed = s.stickerFailed - key,
+                        )
+                    }
+                }
+                .onFailure {
+                    _state.update { s ->
+                        s.copy(stickerFailed = s.stickerFailed + key)
+                    }
+                }
+            stickerLoadsInFlight.remove(key)
+        }
+    }
+
+    private fun stickerKey(assetID: String, thumbnail: Boolean): String =
+        if (thumbnail) "$assetID|thumb" else assetID
+
+    /**
+     * 表情就是一条普通消息：先插入乐观消息并落发件箱，再按网络情况发送。
+     * 断网时不会阻止发送，消息停在「发送中/发送失败」并可重发，行为与文字消息一致。
+     */
+    fun sendSticker(asset: StickerAsset) {
+        val s = _state.value
+        if (s.groupDissolved) {
+            _state.update { it.copy(notice = "群聊已解散，无法发送消息") }
+            return
+        }
+        if (asset.assetID.isBlank()) return
+        // 防抖：同一张表情 500ms 内只排一次，避免连点产生重复消息
+        val now = System.currentTimeMillis()
+        if (now - (lastStickerSentAt[asset.assetID] ?: 0L) < 500L) return
+        lastStickerSentAt[asset.assetID] = now
+        _state.update { it.copy(stickerSending = it.stickerSending + asset.assetID, error = null, notice = null) }
+        enqueueSend(OutgoingPayload.Sticker(asset))
+    }
+
+    /**
+     * Long-press chat image -> stable personal sticker. The image is re-uploaded through AIM's
+     * existing SDK object-storage channel, then registered server-side with a stable assetID.
+     * mode: "original_image" (收藏原始图片) or "custom_sticker" (转换为自定义 Sticker).
+     */
+    fun addChatImageAsSticker(body: MessageBody.Image, mode: String = "custom_sticker") {
+        viewModelScope.launch {
+            _state.update { it.copy(notice = "正在保存为表情…", error = null) }
+            val base = _state.value.mediaBaseUrl
+            val rawUrl = MediaUrl.resolve(body.url.ifBlank { body.thumbUrl }, base).ifBlank { body.url }
+            val tempFile: File = try {
+                val localPath = body.localUri
+                if (localPath.isNotBlank() && !localPath.startsWith("http")) {
+                    val f = File(localPath.removePrefix("file://"))
+                    if (f.exists() && f.length() > 0) f else stickerRepo.downloadRaw(rawUrl, body.name.ifBlank { "image.png" })
+                } else {
+                    stickerRepo.downloadRaw(rawUrl, body.name.ifBlank { "image.png" })
+                }
+            } catch (t: Throwable) {
+                _state.update { it.copy(notice = "添加表情失败：${sdk.mapError(t).message}") }
+                return@launch
+            }
+            val uploaded = try {
+                mediaRepo.upload(Uri.fromFile(tempFile)).getOrThrow()
+            } catch (t: Throwable) {
+                _state.update { it.copy(notice = "上传表情图片失败：${sdk.mapError(t).message}") }
+                return@launch
+            } finally {
+                if (tempFile.absolutePath.contains("sticker_image")) tempFile.delete()
+            }
+            val mime = uploaded.mime.lowercase()
+            val fmt = when {
+                mime.contains("gif") -> "gif"
+                mime.contains("webp") -> "webp"
+                else -> "png"
+            }
+            try {
+                val asset = stickerRepo.createCustomAsset(
+                    url = uploaded.url,
+                    format = fmt,
+                    altText = if (mode == "original_image") "收藏的图片" else "自定义表情",
+                    width = body.width,
+                    height = body.height,
+                    size = uploaded.size,
+                    sourceType = mode,
+                )
+                stickerRepo.addFavorite(asset)
+                refreshStickerUserState()
+                _state.update {
+                    it.copy(
+                        notice = if (mode == "original_image") "已收藏原图到「我的收藏」" else "已转换为自定义表情并收藏",
+                        stickerTab = "favorites",
+                    )
+                }
+            } catch (t: Throwable) {
+                _state.update { it.copy(notice = "添加表情失败：${sdk.mapError(t).message}") }
+            }
+        }
+    }
+
+    fun clearStickerCache() {
+        viewModelScope.launch {
+            runCatching { stickerRepo.clearCache() }
+                .onSuccess {
+                    _state.update { it.copy(stickerFiles = emptyMap(), stickerFailed = emptySet(), stickerCacheBytes = 0L, notice = "已清理当前账号表情缓存") }
+                }
+                .onFailure { _state.update { s -> s.copy(stickerError = sdk.mapError(it).message) } }
         }
     }
 
@@ -708,7 +1442,12 @@ class ChatViewModel @Inject constructor(
 
     /** 表情面板与加号面板互斥：微信式底栏同一时刻只展开一个 */
     fun toggleEmoji() {
-        _state.update { it.copy(showEmoji = !it.showEmoji, attachmentMenuOpen = false) }
+        val opening = !_state.value.showEmoji
+        _state.update { it.copy(showEmoji = opening, attachmentMenuOpen = false) }
+        // 上次是离线状态（或从未加载成功）时，打开面板顺手重试一次，恢复网络后自动退出离线模式
+        if (opening && (_state.value.stickerOffline || _state.value.stickerCatalog.isEmpty())) {
+            loadStickerState()
+        }
     }
 
     fun toggleAttachmentMenu() {
@@ -732,7 +1471,8 @@ class ChatViewModel @Inject constructor(
             _state.value = s.copy(notice = "群聊已解散，无法发送消息")
             return
         }
-        val text = s.draft.trim()
+        val mentions = if (s.isGroup) reconcileMentions(s.draft, s.draftMentions) else emptyList()
+        val text = if (mentions.isNotEmpty()) s.draft.trimEnd() else s.draft.trim()
         if (text.isEmpty()) return
         // 单条文本上限：编译期可配置（core:common 的 BuildConfig.MAX_MESSAGE_CHARS，默认 512）。
         val limit = BuildConfig.MAX_MESSAGE_CHARS
@@ -742,8 +1482,17 @@ class ChatViewModel @Inject constructor(
             return
         }
         val reply = s.replyTo
-        val payload = if (reply != null) OutgoingPayload.Quote(text, reply) else OutgoingPayload.Text(text)
-        _state.value = s.copy(draft = "", showEmoji = false, attachmentMenuOpen = false, replyTo = null, notice = null, error = null)
+        val payload = when {
+            mentions.isNotEmpty() && text.codePointCount(0, text.length) <= limit -> OutgoingPayload.AtText(text, mentions, reply)
+            reply != null -> OutgoingPayload.Quote(text, reply)
+            else -> OutgoingPayload.Text(text)
+        }
+        mentionTriggerIndex = -1
+        _state.value = s.copy(
+            draft = "", showEmoji = false, attachmentMenuOpen = false,
+            mentionPickerOpen = false, mentionQuery = "", draftMentions = emptyList(),
+            replyTo = null, notice = null, error = null,
+        )
         draftSaveJob?.cancel()
         draftSaveJob = viewModelScope.launch {
             runCatching { conversationRepo.saveDraft(conversationID, "") }
@@ -811,6 +1560,44 @@ class ChatViewModel @Inject constructor(
         val self = (auth.state.value as? SessionState.SignedIn)?.user
         val (contentType, content) = when (payload) {
             is OutgoingPayload.Text -> ContentTypes.TEXT to payload.text
+            is OutgoingPayload.AtText -> {
+                val mentionArr = JSONArray()
+                val atUser = JSONArray()
+                val atInfo = JSONArray()
+                payload.mentions.sortedBy { it.order }.forEachIndexed { index, m ->
+                    val isAll = m.isAll
+                    mentionArr.put(
+                        JSONObject()
+                            .put("type", m.type)
+                            .put("userID", if (isAll) "" else m.userID)
+                            .put("displayName", m.displayName)
+                            .put("start", m.start)
+                            .put("length", m.length)
+                            .put("order", index),
+                    )
+                    atUser.put(if (isAll) MentionTypes.ALL_TAG else m.userID)
+                    atInfo.put(
+                        JSONObject()
+                            .put("atUserID", if (isAll) MentionTypes.ALL_TAG else m.userID)
+                            .put("groupNickname", if (isAll) MentionTypes.ALL_NAME else m.displayName),
+                    )
+                }
+                val obj = JSONObject()
+                    .put("text", payload.text)
+                    .put("mentions", mentionArr)
+                    .put("atUserList", atUser)
+                    .put("atUsersInfo", atInfo)
+                payload.quoted?.let { quoted ->
+                    obj.put(
+                        "quoteMessage",
+                        JSONObject()
+                            .put("senderNickname", quoted.senderNickname.ifBlank { quoted.sendID })
+                            .put("contentType", quoted.contentType)
+                            .put("content", quoted.content),
+                    )
+                }
+                ContentTypes.AT_TEXT to obj.toString()
+            }
             is OutgoingPayload.Quote -> {
                 val quoted = JSONObject()
                     .put("senderNickname", payload.quoted.senderNickname.ifBlank { payload.quoted.sendID })
@@ -828,7 +1615,15 @@ class ChatViewModel @Inject constructor(
                 .toString()
             is OutgoingPayload.FileAttachment -> ContentTypes.FILE to JSONObject().put("fileName", payload.name).toString()
             is OutgoingPayload.Location -> ContentTypes.LOCATION to JSONObject()
-                .put("description", payload.description).put("longitude", payload.longitude).put("latitude", payload.latitude).toString()
+                .put("description", payload.description)
+                .put("longitude", payload.longitude)
+                .put("latitude", payload.latitude)
+                .put("name", payload.name)
+                .put("address", payload.address)
+                .put("coordinateSystem", payload.coordinateSystem)
+                .put("horizontalAccuracy", payload.horizontalAccuracy)
+                .put("locationType", "static")
+                .toString()
             is OutgoingPayload.Voice -> ContentTypes.VOICE to JSONObject()
                 .put("duration", payload.duration)
                 .put("localPath", payload.file.absolutePath)
@@ -837,6 +1632,21 @@ class ChatViewModel @Inject constructor(
                 .put("userID", payload.userID)
                 .put("nickname", payload.nickname)
                 .put("faceURL", payload.faceURL)
+                .toString()
+            is OutgoingPayload.Sticker -> ContentTypes.CUSTOM to JSONObject()
+                .put("type", "sticker")
+                .put(
+                    "sticker",
+                    StickerPayload(
+                        packID = payload.asset.packID,
+                        stickerID = payload.asset.stickerID,
+                        assetID = payload.asset.assetID,
+                        format = payload.asset.format,
+                        thumbnail = payload.asset.thumbnail,
+                        altText = payload.asset.altText,
+                        version = payload.asset.version,
+                    ).toJson(),
+                )
                 .toString()
         }
         return ChatMessage(
@@ -1018,6 +1828,24 @@ fun onMediaPicked(uri: Uri?, name: String = "", kind: String = "image", confirm:
         enqueueSend(OutgoingPayload.Location(description.trim().ifBlank { "位置" }, longitude, latitude))
     }
 
+    /**
+     * 发送设备真实定位到的位置。坐标原样透传（WGS84），不在这里做任何坐标系换算。
+     */
+    fun sendCurrentLocation(fix: LocationFix) {
+        _state.value = _state.value.copy(attachmentMenuOpen = false, error = null, notice = null)
+        enqueueSend(
+            OutgoingPayload.Location(
+                description = fix.displayDescription,
+                longitude = fix.longitude,
+                latitude = fix.latitude,
+                name = fix.name,
+                address = fix.address,
+                horizontalAccuracy = fix.accuracyMeters,
+                coordinateSystem = "WGS84",
+            ),
+        )
+    }
+
     /** 名片：选择一位好友后发送，对方点开可按 userID 添加好友 */
     fun loadFriends() {
         if (_state.value.loadingFriends) return
@@ -1165,7 +1993,7 @@ fun onMediaPicked(uri: Uri?, name: String = "", kind: String = "image", confirm:
             .replace(Regex("[^A-Za-z0-9._\\-\\u4e00-\\u9fff]"), "_")
         val target = java.io.File(dir, safe)
         runCatching {
-            val conn = java.net.URL(resolved).openConnection()
+            val conn = com.aim.core.common.AimTls.openConnection(context, resolved)
             conn.connectTimeout = 15_000
             conn.readTimeout = 20_000
             conn.getInputStream().use { input -> target.outputStream().use { input.copyTo(it) } }
@@ -1179,6 +2007,7 @@ fun onMediaPicked(uri: Uri?, name: String = "", kind: String = "image", confirm:
 
     private fun decodedTextOf(msg: ChatMessage): String? = when (val body = MessageContent.decode(msg)) {
         is MessageBody.Text -> body.text
+        is MessageBody.AtText -> body.text
         is MessageBody.Quote -> body.text
         is MessageBody.Location -> body.description
         is MessageBody.Card -> "[名片] ${body.nickname}"
@@ -1385,7 +2214,14 @@ fun onMediaPicked(uri: Uri?, name: String = "", kind: String = "image", confirm:
     fun selectedText(): String = _state.value.messages
         .filter { val id = it.clientMsgID.ifBlank { it.serverMsgID }; id in _state.value.selectedIDs }
         .sortedBy { it.sendTime }
-        .mapNotNull { (it.body as? MessageBody.Text)?.text ?: it.preview.takeIf { p -> p.startsWith("[") == false } }
+        .mapNotNull {
+            val body = it.body
+            when (body) {
+                is MessageBody.Text -> body.text
+                is MessageBody.AtText -> body.text
+                else -> it.preview.takeIf { p -> p.startsWith("[") == false }
+            }
+        }
         .joinToString("\n")
 
     fun messageBody(msg: ChatMessage): MessageBody = MessageContent.decode(msg)
@@ -1398,7 +2234,7 @@ fun onMediaPicked(uri: Uri?, name: String = "", kind: String = "image", confirm:
             return
         }
         runCatching { mediaRepo.enqueueSystemDownload(resolved, name, mime) }
-            .onSuccess { _state.value = _state.value.copy(notice = "已加入系统下载队列：$name") }
+            .onSuccess { _state.value = _state.value.copy(notice = "正在下载文件：$name") }
             .onFailure { _state.value = _state.value.copy(error = sdk.mapError(it).message) }
     }
 

@@ -27,6 +27,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.LocationOn
+import androidx.compose.material.icons.rounded.Map
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.Person
@@ -76,6 +77,7 @@ import com.aim.core.design.theme.AimShapes
 import com.aim.core.model.ChatMessage
 import com.aim.core.model.MessageBody
 import com.aim.core.model.MessageContent
+import com.aim.core.model.MentionElem
 import com.aim.core.model.MessageStatus
 import com.aim.core.navigation.LinkRouter
 import kotlin.math.roundToInt
@@ -93,10 +95,14 @@ fun ChatMessageRow(
     onDownloadFile: (String, String, String) -> Unit,
     onImageClick: ((MessageBody.Image) -> Unit)? = null,
     onAvatarClick: ((String) -> Unit)? = null,
+    /** 点击气泡内 @ 片段（成员资料 / @所有人 提示） */
+    onMentionClick: ((MentionElem) -> Unit)? = null,
     /** 长文本“更多”入口：(发送者名称, 全文内容) */
     onExpandText: ((String, String) -> Unit)? = null,
     /** 单聊对方标题，用于服务端没带 senderNickname 的消息（如通话记录）兜底头像/名字，避免露出用户 ID */
     peerName: String = "",
+    stickerState: ChatUiState? = null,
+    stickerViewModel: ChatViewModel? = null,
 ) {
     val body = remember(message.clientMsgID, message.content, message.contentType) { message.body }
     if (body is MessageBody.Notice) {
@@ -130,8 +136,9 @@ fun ChatMessageRow(
             })
         }
     }
-    // 图片自带圆角外观，走裸内容模式，气泡不再叠底色和内边距（否则图片四周会出现气泡色空隙）。
-    val bareMedia = body is MessageBody.Image
+    // 图片和表情本身自带完整外观，走裸内容模式：气泡不再叠底色和内边距，
+    // 表情像微信一样直接浮在聊天背景上，避免四周出现一块蓝色底板。
+    val bareMedia = body is MessageBody.Image || body is MessageBody.Sticker
     // 通话记录等系统类消息服务端不回 nickname，直接拿 sendID 当前两个字会露出用户 ID（如 "AI"）。
     // 兜底顺序：对方昵称（单聊用会话标题）→ 自己显示「我」→ 最后才退回 sendID。
     val senderLabel = message.senderNickname.ifBlank {
@@ -182,6 +189,9 @@ fun ChatMessageRow(
             messageKey, body, isMine, mediaBaseUrl, onDownloadFile, onImageClick,
             uploadProgress = if (isMine && message.status == MessageStatus.SENDING) sendProgress else null,
             onExpandText = expand,
+            onMentionClick = onMentionClick,
+            stickerState = stickerState,
+            stickerViewModel = stickerViewModel,
         )
     }
 }
@@ -196,30 +206,27 @@ private fun MessageBodyContent(
     onImageClick: ((MessageBody.Image) -> Unit)?,
     uploadProgress: Int? = null,
     onExpandText: ((String, Boolean) -> Unit)? = null,
+    onMentionClick: ((MentionElem) -> Unit)? = null,
+    stickerState: ChatUiState? = null,
+    stickerViewModel: ChatViewModel? = null,
 ) {
     val context = LocalContext.current
     val expand: (String, Boolean) -> Unit = { text, mine -> onExpandText?.invoke(text, mine) }
     when (body) {
         is MessageBody.Text -> TextMessageContent(body.text) { expand(it, isMine) }
+        is MessageBody.AtText -> AtTextMessageContent(
+            text = body.text.ifBlank { "[@消息]" },
+            mentions = body.mentions,
+            quotedSender = body.quotedSender,
+            quotedText = body.quotedText,
+            onMentionClick = onMentionClick,
+            onExpand = { expand(it, isMine) },
+        )
         is MessageBody.Image -> ImageMessage(messageKey, body, mediaBaseUrl, onImageClick, uploadProgress)
         is MessageBody.Video -> VideoMessage(body, mediaBaseUrl)
         is MessageBody.Voice -> VoiceMessage(messageKey, body, isMine, mediaBaseUrl)
         is MessageBody.File -> FileMessage(body, onDownloadFile)
-        is MessageBody.Location -> Row(
-            modifier = Modifier.clickable {
-                // 位置消息统一走 LinkRouter：geo: 协议交给系统地图应用
-                val geo = "geo:${body.latitude},${body.longitude}?q=${body.latitude},${body.longitude}(${Uri.encode(body.description)})"
-                LinkRouter.open(context, geo)
-            },
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Icon(Icons.Rounded.LocationOn, contentDescription = null, tint = if (isMine) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.primary)
-            Spacer(Modifier.width(8.dp))
-            Column {
-                Text(body.description.ifBlank { "位置" }, style = MaterialTheme.typography.bodyLarge)
-                Text("%.5f, %.5f".format(body.latitude, body.longitude), style = MaterialTheme.typography.labelSmall)
-            }
-        }
+        is MessageBody.Location -> LocationMessageCard(body, isMine)
         is MessageBody.Quote -> Column {
             Surface(color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f), shape = AimShapes.xs) {
                 Column(Modifier.padding(horizontal = 8.dp, vertical = 6.dp)) {
@@ -254,11 +261,26 @@ private fun MessageBodyContent(
             Icon(Icons.Rounded.Person, contentDescription = null, modifier = Modifier.size(16.dp))
         }
         is MessageBody.Sticker -> {
-            val model = MediaUrl.resolve(body.url, mediaBaseUrl).ifBlank { body.url }
-            AsyncImage(
-                model = model, contentDescription = "表情",
-                modifier = Modifier.size(110.dp).clip(AimShapes.sm), contentScale = ContentScale.Fit,
-            )
+            if (stickerState != null && stickerViewModel != null && (body.assetID.isNotBlank() || body.url.isNotBlank())) {
+                StickerBubbleBody(
+                    body = body,
+                    messageKey = messageKey,
+                    state = stickerState,
+                    viewModel = stickerViewModel,
+                    mediaBaseUrl = mediaBaseUrl,
+                )
+            } else {
+                // Legacy minimal sticker (url only): keep the historical image render path.
+                val model = MediaUrl.resolve(body.url, mediaBaseUrl).ifBlank { body.url }
+                if (model.isBlank()) {
+                    Text("[表情] ${body.altText}".trim(), style = MaterialTheme.typography.bodySmall)
+                } else {
+                    AsyncImage(
+                        model = model, contentDescription = body.altText.ifBlank { "表情" },
+                        modifier = Modifier.size(110.dp).clip(AimShapes.sm), contentScale = ContentScale.Fit,
+                    )
+                }
+            }
         }
         is MessageBody.CallRecord -> Row(verticalAlignment = Alignment.CenterVertically) {
             Icon(if (body.video) Icons.Rounded.Videocam else Icons.Rounded.PhoneInTalk, contentDescription = null, modifier = Modifier.size(20.dp))
@@ -432,10 +454,26 @@ private fun VideoMessage(body: MessageBody.Video, mediaBaseUrl: String) {
     if (play) VideoPlayerDialog(url = video, onDismiss = { play = false })
 }
 
+private fun buildVideoPlayer(context: android.content.Context, uri: Uri): ExoPlayer {
+    val builder = ExoPlayer.Builder(context)
+    if (uri.scheme.equals("https", ignoreCase = true)) {
+        val material = com.aim.core.common.AimTls.material(context)
+        val client = okhttp3.OkHttpClient.Builder()
+            .sslSocketFactory(material.socketFactory, material.trustManager)
+            .build()
+        builder.setMediaSourceFactory(
+            androidx.media3.exoplayer.source.DefaultMediaSourceFactory(
+                androidx.media3.datasource.okhttp.OkHttpDataSource.Factory(client),
+            ),
+        )
+    }
+    return builder.build()
+}
+
 @Composable
 private fun VideoPlayerDialog(url: String, onDismiss: () -> Unit) {
     val context = LocalContext.current
-    val player = remember(url) { ExoPlayer.Builder(context).build().apply { setMediaItem(MediaItem.fromUri(url)); prepare() } }
+    val player = remember(url) { buildVideoPlayer(context, Uri.parse(url)).apply { setMediaItem(MediaItem.fromUri(url)); prepare() } }
     DisposableEffect(player) { onDispose { player.release() } }
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -571,5 +609,118 @@ private fun FileMessage(body: MessageBody.File, onDownloadFile: (String, String,
         IconButton(onClick = { onDownloadFile(body.url, body.name, body.mime) }, enabled = body.url.isNotBlank()) {
             Icon(Icons.Rounded.Download, contentDescription = "下载文件")
         }
+    }
+}
+
+/**
+ * 位置消息气泡卡片：名称/地址缺失时退化为坐标与通用描述，任何时候都能展示与跳转。
+ * 点击打开地图 App 选择面板（按目标地图临时换算坐标系）。
+ */
+@Composable
+private fun LocationMessageCard(body: MessageBody.Location, isMine: Boolean) {
+    val context = LocalContext.current
+    var showChooser by remember { mutableStateOf(false) }
+    val onColor = if (isMine) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface
+    val subColor = onColor.copy(alpha = 0.72f)
+
+    Column(
+        Modifier
+            .widthIn(min = 180.dp, max = 240.dp)
+            .clip(AimShapes.sm)
+            .clickable { showChooser = true }
+            .padding(vertical = 2.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Icon(
+                Icons.Rounded.LocationOn, contentDescription = "位置",
+                tint = if (isMine) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(18.dp),
+            )
+            Spacer(Modifier.width(6.dp))
+            Text(
+                body.title,
+                style = MaterialTheme.typography.bodyLarge,
+                fontWeight = FontWeight.Medium,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        if (body.address.isNotBlank()) {
+            Spacer(Modifier.height(2.dp))
+            Text(
+                body.address,
+                style = MaterialTheme.typography.bodySmall,
+                color = subColor,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(start = 24.dp),
+            )
+        }
+        Spacer(Modifier.height(6.dp))
+        // 轻量位置条：不使用地图瓦片，只做定位标记与坐标说明。
+        Surface(
+            modifier = Modifier.fillMaxWidth().height(58.dp),
+            shape = AimShapes.xs,
+            color = if (isMine) MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.12f)
+            else MaterialTheme.colorScheme.primary.copy(alpha = 0.08f),
+        ) {
+            Row(Modifier.fillMaxWidth().padding(horizontal = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                Box(contentAlignment = Alignment.Center) {
+                    Box(
+                        Modifier.size(if (body.coarse) 30.dp else 22.dp).clip(CircleShape)
+                            .background(if (isMine) MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.18f)
+                            else MaterialTheme.colorScheme.primary.copy(alpha = 0.18f)),
+                    )
+                    Icon(
+                        Icons.Rounded.LocationOn, contentDescription = null, modifier = Modifier.size(14.dp),
+                        tint = if (isMine) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.primary,
+                    )
+                }
+                Spacer(Modifier.width(8.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        body.coordinatesText,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = onColor,
+                        maxLines = 1,
+                    )
+                    Text(
+                        "${body.accuracyText} · ${body.coordinateSystem}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = subColor,
+                        maxLines = 1,
+                    )
+                }
+                Icon(
+                    Icons.Rounded.Map, contentDescription = "打开地图",
+                    tint = if (isMine) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(18.dp),
+                )
+            }
+        }
+        if (body.coarse) {
+            Spacer(Modifier.height(4.dp))
+            Text(
+                "该位置为粗略定位，可能不够准确",
+                style = MaterialTheme.typography.labelSmall,
+                color = subColor,
+            )
+        }
+        Spacer(Modifier.height(2.dp))
+        Text(
+            "点击用地图 App 查看",
+            style = MaterialTheme.typography.labelSmall,
+            color = subColor,
+        )
+    }
+
+    if (showChooser) {
+        LocationMapChooserDialog(
+            latitude = body.latitude,
+            longitude = body.longitude,
+            title = body.title,
+            address = body.address,
+            onDismiss = { showChooser = false },
+        )
     }
 }

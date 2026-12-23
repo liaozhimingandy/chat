@@ -2,7 +2,9 @@ package com.aim.feature.chat
 
 import android.net.Uri
 import com.aim.core.model.ChatMessage
+import com.aim.core.model.MentionElem
 import com.aim.core.model.OutboxEntry
+import org.json.JSONObject
 import com.aim.core.sdk.AimSdkManager
 import com.aim.core.sdk.MessageRepository
 import com.aim.core.storage.SettingsStore
@@ -27,12 +29,31 @@ import javax.inject.Singleton
 sealed interface OutgoingPayload {
     data class Text(val text: String) : OutgoingPayload
     data class Quote(val text: String, val quoted: ChatMessage) : OutgoingPayload
+    data class AtText(
+        val text: String,
+        val mentions: List<MentionElem>,
+        val quoted: ChatMessage? = null,
+    ) : OutgoingPayload
     data class Image(val uri: Uri, val name: String) : OutgoingPayload
     data class Video(val uri: Uri, val name: String) : OutgoingPayload
     data class FileAttachment(val uri: Uri, val name: String) : OutgoingPayload
-    data class Location(val description: String, val longitude: Double, val latitude: Double) : OutgoingPayload
+    data class Location(
+        val description: String,
+        val longitude: Double,
+        val latitude: Double,
+        val name: String = "",
+        val address: String = "",
+        val horizontalAccuracy: Double = 0.0,
+        val coordinateSystem: String = "WGS84",
+    ) : OutgoingPayload
     data class Card(val userID: String, val nickname: String, val faceURL: String) : OutgoingPayload
     data class Voice(val file: File, val duration: Long) : OutgoingPayload
+
+    /**
+     * 表情和普通消息一样走发件箱：先落地一条乐观消息，再按网络情况发送。
+     * 断网时不会丢弃，会停在「发送失败」并允许重发。
+     */
+    data class Sticker(val asset: com.aim.core.model.StickerAsset) : OutgoingPayload
 }
 
 sealed interface OutboxResult {
@@ -158,13 +179,18 @@ class ChatOutboxDispatcher @Inject constructor(
         }
         return when (payload) {
             is OutgoingPayload.Text -> messageRepo.sendText(conversationID, payload.text)
+            is OutgoingPayload.AtText -> messageRepo.sendMention(conversationID, payload.text, payload.mentions, payload.quoted)
             is OutgoingPayload.Quote -> messageRepo.sendQuote(conversationID, payload.text, payload.quoted)
             is OutgoingPayload.Image -> messageRepo.sendImage(conversationID, payload.uri, payload.name, onProgress)
             is OutgoingPayload.Video -> messageRepo.sendVideo(conversationID, payload.uri, payload.name, onProgress)
             is OutgoingPayload.FileAttachment -> messageRepo.sendFile(conversationID, payload.uri, payload.name, onProgress)
-            is OutgoingPayload.Location -> messageRepo.sendLocation(conversationID, payload.description, payload.longitude, payload.latitude)
+            is OutgoingPayload.Location -> messageRepo.sendLocation(
+                conversationID, payload.description, payload.longitude, payload.latitude,
+                payload.name, payload.address, payload.horizontalAccuracy, payload.coordinateSystem,
+            )
             is OutgoingPayload.Card -> messageRepo.sendCard(conversationID, payload.userID, payload.nickname, payload.faceURL)
             is OutgoingPayload.Voice -> messageRepo.sendVoice(conversationID, payload.file, payload.duration, onProgress)
+            is OutgoingPayload.Sticker -> messageRepo.sendSticker(conversationID, payload.asset)
         }
     }
 
@@ -178,6 +204,9 @@ class ChatOutboxDispatcher @Inject constructor(
         val lower = raw.lowercase()
         return when {
             mapped.code == 1604 -> "当前已有进行中的通话，请先结束原通话后再试"
+            // 断网时 SDK 直接把底层 "Network error" 抛上来，不能原样显示成英文
+            lower.contains("network") || lower.contains("failed to connect") ->
+                "发送失败：网络未连接，恢复网络后点击「重发」"
             raw.contains("http://", ignoreCase = true) || raw.contains("https://", ignoreCase = true) ||
                 raw.contains("put \"", ignoreCase = true) || lower.contains("presigned") ||
                 lower.contains("connection refused") || lower.contains("connect:") ||
@@ -201,6 +230,7 @@ class ChatOutboxDispatcher @Inject constructor(
         conversationID = conversationID,
         kind = when (this) {
             is OutgoingPayload.Text -> "text"
+            is OutgoingPayload.AtText -> "atText"
             is OutgoingPayload.Quote -> "quote"
             is OutgoingPayload.Image -> "image"
             is OutgoingPayload.Video -> "video"
@@ -208,12 +238,16 @@ class ChatOutboxDispatcher @Inject constructor(
             is OutgoingPayload.Location -> "location"
             is OutgoingPayload.Card -> "card"
             is OutgoingPayload.Voice -> "voice"
+            is OutgoingPayload.Sticker -> "sticker"
         },
         text = when (this) {
             is OutgoingPayload.Text -> text
+            is OutgoingPayload.AtText -> text
             is OutgoingPayload.Quote -> text
             is OutgoingPayload.Location -> description
             is OutgoingPayload.Card -> nickname
+            // 表情的完整素材信息随发件箱持久化，重发时不需要再查目录
+            is OutgoingPayload.Sticker -> asset.toJson().toString()
             else -> ""
         },
         uri = when (this) {
@@ -232,7 +266,11 @@ class ChatOutboxDispatcher @Inject constructor(
         duration = if (this is OutgoingPayload.Voice) duration else 0L,
         longitude = if (this is OutgoingPayload.Location) longitude else 0.0,
         latitude = if (this is OutgoingPayload.Location) latitude else 0.0,
-        quoted = if (this is OutgoingPayload.Quote) quoted else null,
+        quoted = when (this) {
+            is OutgoingPayload.Quote -> quoted
+            is OutgoingPayload.AtText -> quoted
+            else -> null
+        },
         content = content,
         sendTime = sendTime,
         status = status,

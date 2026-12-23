@@ -28,7 +28,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
@@ -80,6 +82,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -140,9 +143,14 @@ import com.aim.core.design.components.AimTextField
 import com.aim.core.design.components.AimTopBar
 import com.aim.core.design.theme.AimShapes
 import com.aim.core.model.ChatMessage
+import com.aim.core.model.GroupMember
+import com.aim.core.model.MentionElem
+import com.aim.core.model.MentionTypes
+import com.aim.core.model.ContentTypes
 import com.aim.core.model.MessageBody
 import com.aim.core.model.MessageContent
 import com.aim.core.model.MessageRevokePolicy
+import com.aim.core.model.ReactionProtocol
 import com.aim.core.model.MessageStatus
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -189,12 +197,9 @@ fun ChatScreen(
     var fullText by remember { mutableStateOf<Pair<String, String>?>(null) }
     var showInfoMenu by remember { mutableStateOf(false) }
     var showClearConfirm by remember { mutableStateOf(false) }
-    var showLocationDialog by remember { mutableStateOf(false) }
+    var showLocationSheet by remember { mutableStateOf(false) }
     var showCardPicker by remember { mutableStateOf(false) }
     var cardFilter by remember { mutableStateOf("") }
-    var locationDesc by remember { mutableStateOf("我的位置") }
-    var locationLat by remember { mutableStateOf("") }
-    var locationLng by remember { mutableStateOf("") }
     var lastMsgCount by remember(s.conversationID) { mutableIntStateOf(0) }
     var initialScrolled by remember(s.conversationID) { mutableStateOf(false) }
     var loadAnchorKey by remember(s.conversationID) { mutableStateOf<String?>(null) }
@@ -231,18 +236,37 @@ fun ChatScreen(
     var showCapture by remember { mutableStateOf(false) }
 
     val rows = remember(s.messages, s.unreadDividerIndex) {
+        val seen = HashSet<String>()
         buildList<ChatRow> {
             s.messages.forEachIndexed { index, msg ->
+                // 同一条消息（serverID 相同）因历史同步被重复入库时只渲染一次，避免 LazyColumn key 冲突
+                val identity = msg.serverMsgID.ifBlank { msg.clientMsgID }
+                if (identity.isNotBlank() && !seen.add(identity)) return@forEachIndexed
                 val prev = s.messages.getOrNull(index - 1)
                 if (prev == null || msg.sendTime - prev.sendTime > 5 * 60_000L) {
                     add(ChatRow.TimeStamp("t_${msg.clientMsgID}_$index", msg.sendTime))
                 }
                 if (s.unreadDividerIndex == index) add(ChatRow.UnreadDivider("div_$index"))
-                add(ChatRow.MessageRow("m_${msg.clientMsgID.ifBlank { msg.serverMsgID }}", msg))
+                add(ChatRow.MessageRow("m_${msg.clientMsgID.ifBlank { msg.serverMsgID }}_$index", msg))
             }
         }
     }
 
+    LaunchedEffect(s.jumpToMessageKey, rows.size) {
+        val key = s.jumpToMessageKey
+        if (key.isNotBlank() && rows.isNotEmpty()) {
+            val idx = rows.indexOfFirst {
+                it is ChatRow.MessageRow && it.message.let { m -> m.clientMsgID.ifBlank { m.serverMsgID } == key }
+            }
+            if (idx >= 0) {
+                initialScrolled = true
+                lastMsgCount = s.messages.size
+                listState.scrollToItem(idx)
+                viewModel.showNotice("已定位到 @ 你的消息")
+                viewModel.consumeJumpToMessage()
+            }
+        }
+    }
     LaunchedEffect(s.loading, rows.size) {
         if (!s.loading && !initialScrolled && rows.isNotEmpty()) {
             listState.scrollToItem(rows.lastIndex)
@@ -413,10 +437,17 @@ fun ChatScreen(
                 .fillMaxWidth()
                 .background(chatBgColor)
                 .pointerInput(Unit) {
-                    // 点击消息列表空白处收起键盘与底部面板（与微信一致）
-                    detectTapGestures {
-                        listFocusManager.clearFocus()
-                        viewModel.closeInputPanels()
+                    // 点击消息列表空白处收起键盘与底部面板（与微信一致）。
+                    // 注意：必须跳过被气泡消费的手势，否则会把「长按气泡 → 消息菜单」一并吞掉。
+                    awaitPointerEventScope {
+                        while (true) {
+                            val down = awaitFirstDown(requireUnconsumed = false)
+                            val up = waitForUpOrCancellation()
+                            if (up != null && !down.isConsumed && !up.isConsumed) {
+                                listFocusManager.clearFocus()
+                                viewModel.closeInputPanels()
+                            }
+                        }
                     }
                 },
         ) {
@@ -469,29 +500,56 @@ fun ChatScreen(
                                                     mediaBaseUrl = s.mediaBaseUrl,
                                                     onRetry = if (msg.clientMsgID in s.retryableIDs) ({ viewModel.retrySend(msg.clientMsgID) }) else null,
                                                     onLongClick = { viewModel.toggleSelection(msg) },
+                                                    onMentionClick = { m ->
+                                                        if (m.isAll) viewModel.showNotice("这条消息@了所有人")
+                                                        else if (m.userID.isNotBlank()) onOpenUser(m.userID)
+                                                    },
                                                     onDownloadFile = viewModel::downloadFile,
                                                     onImageClick = { previewImage = msg to it },
                                                     peerName = s.title,
+                                                    stickerState = s,
+                                                    stickerViewModel = viewModel,
                                                 )
                                             }
                                         }
                                     } else {
-                                        ChatMessageRow(
-                                            message = msg,
-                                            me = resolvedMe,
-                                            isGroup = s.isGroup,
-                                            sendError = s.sendErrors[msg.clientMsgID],
-                                            sendProgress = s.sendProgress[msg.clientMsgID],
-                                            mediaBaseUrl = s.mediaBaseUrl,
-                                            onRetry = if (msg.clientMsgID in s.retryableIDs) ({ viewModel.retrySend(msg.clientMsgID) }) else null,
-                                            onLongClick = { actionMessage = msg },
-                                            onDownloadFile = viewModel::downloadFile,
-                                            onImageClick = { previewImage = msg to it },
-                                            // 微信行为：点谁的头像就进谁的资料页，自己则是「我的资料」
-                                            onAvatarClick = { uid -> if (uid.isNotBlank()) onOpenUser(uid) },
-                                            onExpandText = { sender, text -> fullText = sender to text },
-                                            peerName = s.title,
-                                        )
+                                        val echoKey = msg.clientMsgID.ifBlank { msg.serverMsgID }
+                                        Column(Modifier.fillMaxWidth()) {
+                                            ChatMessageRow(
+                                                message = msg,
+                                                me = resolvedMe,
+                                                isGroup = s.isGroup,
+                                                sendError = s.sendErrors[msg.clientMsgID],
+                                                sendProgress = s.sendProgress[msg.clientMsgID],
+                                                mediaBaseUrl = s.mediaBaseUrl,
+                                                onRetry = if (msg.clientMsgID in s.retryableIDs) ({ viewModel.retrySend(msg.clientMsgID) }) else null,
+                                                onLongClick = { actionMessage = msg },
+                                                onMentionClick = { m ->
+                                                    if (m.isAll) viewModel.showNotice("这条消息@了所有人")
+                                                    else if (m.userID.isNotBlank()) onOpenUser(m.userID)
+                                                },
+                                                onDownloadFile = viewModel::downloadFile,
+                                                onImageClick = { previewImage = msg to it },
+                                                // 微信行为：点谁的头像就进谁的资料页，自己则是「我的资料」
+                                                onAvatarClick = { uid -> if (uid.isNotBlank()) onOpenUser(uid) },
+                                                onExpandText = { sender, text -> fullText = sender to text },
+                                                peerName = s.title,
+                                                stickerState = s,
+                                                stickerViewModel = viewModel,
+                                            )
+                                            // 回应汇总：点 Chip = 表态/取消，长按 = 看谁回应了
+                                            ReactionChipRow(
+                                                summaries = s.reactions[echoKey].orEmpty(),
+                                                myID = resolvedMe,
+                                                mineMessage = msg.sendID == resolvedMe,
+                                                busyEmojis = s.reactionBusy
+                                                    .filter { it.startsWith("$echoKey|") }
+                                                    .map { it.substringAfterLast('|') }
+                                                    .toSet(),
+                                                onToggle = { emoji -> viewModel.toggleReaction(msg, emoji) },
+                                                onShowReactors = { emoji -> viewModel.openReactors(msg, emoji) },
+                                            )
+                                        }
                                     }
                                     // 微信式悬浮操作菜单：长按气泡后在消息附近弹出
                                     val actionKey = actionMessage?.let { it.clientMsgID.ifBlank { it.serverMsgID } }
@@ -519,6 +577,34 @@ fun ChatScreen(
                                             onQuote = { viewModel.setReplyMessage(actionable); actionMessage = null },
                                             onRevoke = { actionMessage = null; viewModel.revokeMessage(actionable) },
                                             onDetail = { detailMessage = actionable; actionMessage = null },
+                                            onFavoriteSticker = {
+                                                when (val b = MessageContent.decode(actionable)) {
+                                                    is MessageBody.Image -> viewModel.addChatImageAsSticker(b, "custom_sticker")
+                                                    is MessageBody.Sticker -> if (b.assetID.isNotBlank()) {
+                                                        viewModel.toggleStickerFavorite(
+                                                            com.aim.core.model.StickerAsset(
+                                                                assetID = b.assetID,
+                                                                packID = b.packID,
+                                                                stickerID = b.stickerID,
+                                                                altText = b.altText,
+                                                                format = b.format,
+                                                                thumbnail = b.thumbnail,
+                                                                version = b.version,
+                                                            ),
+                                                        )
+                                                    }
+                                                    else -> Unit
+                                                }
+                                                actionMessage = null
+                                            },
+                                            onReact = { emoji ->
+                                                actionMessage = null
+                                                viewModel.toggleReaction(actionable, emoji)
+                                            },
+                                            reactionBusy = s.reactionBusy
+                                                .filter { it.startsWith("${actionable.clientMsgID.ifBlank { actionable.serverMsgID }}|") }
+                                                .map { it.substringAfterLast('|') }
+                                                .toSet(),
                                         )
                                     }
                                 }
@@ -705,7 +791,18 @@ fun ChatScreen(
                         }
                     }
 
-                    // 右侧：表情 + 加号（有草稿时加号变为发送），与微信底栏一致
+                    // 右侧：群聊 @ + 表情 + 加号（有草稿时加号变为发送），与微信底栏一致
+                    if (!showHoldToTalk && s.isGroup) {
+                        IconButton(
+                            onClick = {
+                                focusManager.clearFocus()
+                                viewModel.openMentionPicker()
+                            },
+                            modifier = Modifier.size(40.dp),
+                        ) {
+                            Text("@", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                        }
+                    }
                     IconButton(
                         onClick = {
                             focusManager.clearFocus()
@@ -749,10 +846,10 @@ fun ChatScreen(
                     }
                 }
                 when {
-                    s.showEmoji -> EmojiPanel(
-                        canSend = s.draft.isNotBlank() && !overLimit,
-                        onPick = viewModel::appendEmoji,
-                        onSend = viewModel::send,
+                    s.showEmoji -> StickerPanel(
+                        state = s,
+                        viewModel = viewModel,
+                        canSendText = s.draft.isNotBlank() && !overLimit,
                     )
                     s.attachmentMenuOpen -> AttachmentPanel(
                         onPickImage = {
@@ -773,7 +870,7 @@ fun ChatScreen(
                         },
                         onPickLocation = {
                             viewModel.toggleAttachmentMenu()
-                            showLocationDialog = true
+                            showLocationSheet = true
                         },
                         onPickCard = {
                             viewModel.toggleAttachmentMenu()
@@ -882,30 +979,29 @@ fun ChatScreen(
         )
     }
 
-    if (showLocationDialog) {
-        AlertDialog(
-            onDismissRequest = { showLocationDialog = false },
-            title = { Text("发送位置") },
-            text = {
-                Column {
-                    AimTextField(locationDesc, { locationDesc = it }, label = "位置描述")
-                    Spacer(Modifier.height(8.dp))
-                    AimTextField(locationLat, { locationLat = it }, label = "纬度（如 22.5431）")
-                    Spacer(Modifier.height(8.dp))
-                    AimTextField(locationLng, { locationLng = it }, label = "经度（如 114.0579）")
-                }
+    if (showLocationSheet) {
+        LocationPickerSheet(
+            onDismiss = { showLocationSheet = false },
+            onSend = { fix ->
+                viewModel.sendCurrentLocation(fix)
+                showLocationSheet = false
             },
-            confirmButton = {
-                TextButton(enabled = locationDesc.isNotBlank(), onClick = {
-                    val lat = locationLat.trim().toDoubleOrNull() ?: 0.0
-                    val lng = locationLng.trim().toDoubleOrNull() ?: 0.0
-                    viewModel.sendLocation(locationDesc, lng, lat)
-                    showLocationDialog = false
-                }) { Text("发送") }
-            },
-            dismissButton = { TextButton(onClick = { showLocationDialog = false }) { Text("取消") } },
-            shape = AimShapes.lg,
         )
+    }
+
+    // 谁回应了：数据来自 /msg/reaction/list + usersInfo，纯服务端真实数据
+    val reactorSheet = s.reactorSheet
+    if (reactorSheet != null) {
+        ModalBottomSheet(
+            onDismissRequest = viewModel::closeReactors,
+            shape = AimShapes.lg,
+        ) {
+            ReactorSheetContent(
+                sheet = reactorSheet,
+                onRetry = viewModel::retryReactors,
+                onOpenUser = onOpenUser,
+            )
+        }
     }
 
     if (showCardPicker) {
@@ -991,6 +1087,7 @@ fun ChatScreen(
                 forwardImage = image
                 showForwardPicker = true
             },
+            onFavoriteSticker = { viewModel.addChatImageAsSticker(image, "custom_sticker") },
             onLocate = {
                 previewImage = null
                 val idx = rows.indexOfFirst { it is ChatRow.MessageRow && it.message.let { m -> m.clientMsgID == msg.clientMsgID } }
@@ -1019,6 +1116,18 @@ fun ChatScreen(
                 val idx = rows.indexOfFirst { it is ChatRow.MessageRow && it.message.let { m -> m.clientMsgID == msg.clientMsgID } }
                 if (idx >= 0) scope.launch { listState.animateScrollToItem(idx) }
             },
+        )
+    }
+
+    if (s.mentionPickerOpen) {
+        MentionPickerDialog(
+            members = s.mentionMembers,
+            query = s.mentionQuery,
+            canAtAll = s.mentionCanAtAll,
+            onQueryChange = viewModel::setMentionQuery,
+            onPickMember = { m -> viewModel.selectMention(MentionTypes.USER, m.userID, m.displayName) },
+            onPickAll = { viewModel.selectMention(MentionTypes.ALL, "", MentionTypes.ALL_NAME) },
+            onDismiss = viewModel::closeMentionPicker,
         )
     }
 
@@ -1251,10 +1360,14 @@ private fun MessageActionMenu(
     onQuote: () -> Unit,
     onRevoke: () -> Unit,
     onDetail: () -> Unit,
+    onFavoriteSticker: (() -> Unit)? = null,
+    /** 长按快捷回应：null 表示该消息不允许回应（未同步 / 已撤回 / 系统消息） */
+    onReact: ((String) -> Unit)? = null,
+    reactionBusy: Set<String> = emptySet(),
 ) {
     val decoded = MessageContent.decode(message)
     val canCopy = decodedText(message).isNotBlank()
-    val canQuote = decoded is MessageBody.Text || decoded is MessageBody.Quote
+    val canQuote = decoded is MessageBody.Text || decoded is MessageBody.AtText || decoded is MessageBody.Quote
     var now by remember(message.clientMsgID) { mutableStateOf(System.currentTimeMillis()) }
     LaunchedEffect(message.clientMsgID) {
         while (true) {
@@ -1263,7 +1376,11 @@ private fun MessageActionMenu(
         }
     }
     val canRevoke = MessageRevokePolicy.canRevoke(message, me, now)
-    val canForward = decoded is MessageBody.Text || decoded is MessageBody.Quote
+    val canForward = decoded is MessageBody.Text || decoded is MessageBody.AtText || decoded is MessageBody.Quote
+    // 撤回消息、系统提示、还没同步到服务端的本地消息都不允许回应
+    val canReact = onReact != null && ReactionProtocol.canReact(message.serverMsgID, message.isRevoked) &&
+        message.contentType != ContentTypes.REVOKE && message.contentType != ContentTypes.REVOKE_NOTIFICATION &&
+        message.contentType != ContentTypes.TYPING
 
     Popup(
         popupPositionProvider = MessageMenuPositionProvider,
@@ -1275,16 +1392,27 @@ private fun MessageActionMenu(
             color = Color(0xFF4C4C4C),
             shadowElevation = 8.dp,
         ) {
-            Row(
-                modifier = Modifier.padding(horizontal = 6.dp, vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                if (canCopy) MenuAction(Icons.Rounded.ContentCopy, "复制", onCopy)
-                if (canForward) MenuAction(Icons.Rounded.Forward, "转发", onForward)
-                MenuAction(Icons.Rounded.Check, "多选", onSelect)
-                if (canQuote) MenuAction(Icons.Rounded.FormatQuote, "引用", onQuote)
-                if (canRevoke) MenuAction(Icons.Rounded.Undo, "撤回", onRevoke)
-                MenuAction(Icons.Rounded.Info, "详情", onDetail)
+            Column {
+                if (canReact) {
+                    ReactionQuickBar(
+                        onReact = { onReact?.invoke(it) },
+                        busyEmojis = reactionBusy,
+                    )
+                    HorizontalDivider(color = Color.White.copy(alpha = 0.12f))
+                }
+                Row(
+                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    if (canCopy) MenuAction(Icons.Rounded.ContentCopy, "复制", onCopy)
+                    if (canForward) MenuAction(Icons.Rounded.Forward, "转发", onForward)
+                    MenuAction(Icons.Rounded.Check, "多选", onSelect)
+                    if (canQuote) MenuAction(Icons.Rounded.FormatQuote, "引用", onQuote)
+                    if (canRevoke) MenuAction(Icons.Rounded.Undo, "撤回", onRevoke)
+                    val canFavorite = onFavoriteSticker != null && (decoded is MessageBody.Image || decoded is MessageBody.Sticker)
+                    if (canFavorite) MenuAction(Icons.Rounded.Add, "收藏表情", onFavoriteSticker!!)
+                    MenuAction(Icons.Rounded.Info, "详情", onDetail)
+                }
             }
         }
     }
@@ -1332,6 +1460,7 @@ private fun DetailLine(label: String, value: String) {
 
 private fun decodedText(msg: ChatMessage): String = when (val b = MessageContent.decode(msg)) {
     is MessageBody.Text -> b.text
+    is MessageBody.AtText -> b.text
     is MessageBody.Quote -> b.text
     is MessageBody.Notice -> b.label
     is MessageBody.Location -> "${b.description} ${b.latitude}, ${b.longitude}"
@@ -1434,6 +1563,73 @@ private fun ChatSearchDialog(
     }
 }
 
+@Composable
+private fun MentionPickerDialog(
+    members: List<GroupMember>,
+    query: String,
+    canAtAll: Boolean,
+    onQueryChange: (String) -> Unit,
+    onPickMember: (GroupMember) -> Unit,
+    onPickAll: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val keyword = query.trim().removePrefix("@")
+    val filtered = remember(members, keyword) {
+        if (keyword.isBlank()) members else members.filter {
+            it.displayName.contains(keyword, ignoreCase = true) || it.userID.contains(keyword, ignoreCase = true)
+        }
+    }
+    val showAll = canAtAll && (keyword.isBlank() || MentionTypes.ALL_NAME.contains(keyword, ignoreCase = true))
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("选择要@的成员", style = MaterialTheme.typography.titleMedium) },
+        text = {
+            Column(Modifier.fillMaxWidth()) {
+                AimTextField(query, onQueryChange, label = "搜索群成员")
+                Spacer(Modifier.height(8.dp))
+                LazyColumn(Modifier.fillMaxWidth().heightIn(max = 320.dp)) {
+                    if (showAll) {
+                        item(key = "__mention_all__") {
+                            Row(
+                                Modifier.fillMaxWidth().clickable { onPickAll() }.padding(vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Surface(shape = CircleShape, color = MaterialTheme.colorScheme.primaryContainer, modifier = Modifier.size(36.dp)) {
+                                    Box(contentAlignment = Alignment.Center) { Text("@", fontWeight = FontWeight.Bold) }
+                                }
+                                Spacer(Modifier.width(10.dp))
+                                Column {
+                                    Text("@所有人", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
+                                    Text("提醒群内全部成员", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
+                            }
+                        }
+                    }
+                    if (filtered.isEmpty() && !showAll) {
+                        item(key = "__mention_empty__") {
+                            Text("没有匹配的群成员", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(vertical = 12.dp))
+                        }
+                    }
+                    items(filtered, key = { it.userID }) { m ->
+                        Row(
+                            Modifier.fillMaxWidth().clickable { onPickMember(m) }.padding(vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            AimAvatar(m.displayName, m.faceURL, size = 36.dp)
+                            Spacer(Modifier.width(10.dp))
+                            Column {
+                                Text(m.displayName, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(m.roleLabel, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = onDismiss) { Text("取消") } },
+    )
+}
+
 private fun searchPreview(msg: ChatMessage): String = when (val b = MessageContent.decode(msg)) {
     is MessageBody.Image -> "[图片] ${b.name}"
     is MessageBody.Video -> "[视频] ${b.name}"
@@ -1443,6 +1639,7 @@ private fun searchPreview(msg: ChatMessage): String = when (val b = MessageConte
     is MessageBody.Card -> "[名片] ${b.nickname}"
     is MessageBody.Quote -> b.text
     is MessageBody.Text -> b.text
+    is MessageBody.AtText -> b.text
     is MessageBody.Notice -> b.label
     else -> msg.preview
 }
@@ -1504,7 +1701,7 @@ private fun saveImageToGallery(
             runCatching {
                 val resolved = MediaUrl.resolve(url, base)
                 val bitmap = if (resolved.startsWith("http", true)) {
-                    val conn = java.net.URL(resolved).openConnection()
+                    val conn = com.aim.core.common.AimTls.openConnection(context, resolved)
                     conn.connectTimeout = 15_000
                     conn.readTimeout = 20_000
                     conn.getInputStream().use { android.graphics.BitmapFactory.decodeStream(it) }
