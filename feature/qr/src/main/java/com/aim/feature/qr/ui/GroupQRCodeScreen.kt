@@ -60,7 +60,17 @@ fun GroupQRCodeScreen(
 ) {
     val s by viewModel.state.collectAsState()
     val invite = s.invite
-    val bitmap = rememberQrBitmap(invite?.inviteUrl)
+    val qrBitmap = rememberQrBitmap(invite?.inviteUrl)
+    val groupName = s.group?.displayName ?: "群聊"
+    val memberCount = s.group?.memberCount ?: 0
+    // 群名片：群名 + 成员数 + 群二维码，展示与保存用同一张图
+    val card = rememberQrNameCard(
+        qr = qrBitmap,
+        title = groupName,
+        subtitle = if (memberCount > 0) "$memberCount 名成员" else "群聊邀请",
+        footer = "扫一扫上面的二维码图案，加入群聊",
+        avatarUrl = s.group?.faceURL,
+    )
     var showConfigSheet by remember { mutableStateOf(false) }
     var pendingRegenerateConfig by remember { mutableStateOf<GroupInviteConfig?>(null) }
     var showRegenerateConfirm by remember { mutableStateOf(false) }
@@ -110,41 +120,6 @@ fun GroupQRCodeScreen(
 
             AimSectionCard(modifier = Modifier.fillMaxWidth()) {
                 Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
-                    AimAvatar(
-                        name = s.group?.displayName ?: "群聊",
-                        url = s.group?.faceURL,
-                        size = 76.dp,
-                    )
-                    Spacer(Modifier.height(10.dp))
-                    Text(
-                        text = s.group?.displayName ?: "群聊",
-                        style = MaterialTheme.typography.titleLarge,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    val memberCount = s.group?.memberCount ?: 0
-                    if (memberCount > 0) {
-                        Spacer(Modifier.height(4.dp))
-                        Text(
-                            text = "$memberCount 名成员",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                    val intro = s.group?.introduction.orEmpty().trim()
-                    if (intro.isNotBlank()) {
-                        Spacer(Modifier.height(6.dp))
-                        Text(
-                            text = intro,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            textAlign = TextAlign.Center,
-                            maxLines = 3,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                    Spacer(Modifier.height(18.dp))
                     when {
                         s.loading || (s.busy && invite == null && s.error == null) -> AimLoading("正在生成群二维码…", Modifier.height(280.dp))
                         invite == null && s.permissionDenied -> {
@@ -166,18 +141,12 @@ fun GroupQRCodeScreen(
                             )
                         }
                         else -> {
-                            QrCodeCard(
-                                bitmap = bitmap,
-                                description = "群聊邀请二维码",
-                                modifier = Modifier.fillMaxWidth(0.74f),
+                            QrNameCardImage(
+                                bitmap = card,
+                                description = "群聊邀请二维码名片",
+                                modifier = Modifier.fillMaxWidth(0.92f),
                             )
                             Spacer(Modifier.height(12.dp))
-                            Text(
-                                text = "扫描二维码加入群聊",
-                                style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.SemiBold,
-                            )
-                            Spacer(Modifier.height(4.dp))
                             Text(
                                 text = "有效期：${invite.expiryDurationLabel()}",
                                 style = MaterialTheme.typography.bodySmall,
@@ -201,9 +170,9 @@ fun GroupQRCodeScreen(
                     GroupInfoRow("入群审核", invite.approvalLabel())
                     Spacer(Modifier.height(8.dp))
                     QrActionButtons(
-                        bitmap = bitmap,
+                        bitmap = card,
                         inviteUrl = invite.inviteUrl,
-                        imageFileName = "aim_group_qr.png",
+                        imageFileName = "aim_group_card.png",
                         onMessage = { localMessage = it },
                     )
                     Spacer(Modifier.height(10.dp))

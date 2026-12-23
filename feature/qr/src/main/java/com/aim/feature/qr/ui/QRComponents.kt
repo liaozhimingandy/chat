@@ -2,6 +2,7 @@ package com.aim.feature.qr.ui
 
 import android.Manifest
 import android.graphics.Bitmap
+import android.graphics.drawable.BitmapDrawable
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
@@ -27,6 +28,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -45,7 +47,10 @@ import com.aim.core.design.components.AimInfoBanner
 import com.aim.core.design.components.AimSecondaryButton
 import com.aim.core.design.components.AimSettingsRow
 import com.aim.feature.qr.util.QRCodeGenerator
+import com.aim.feature.qr.util.QRNameCardRenderer
 import com.aim.feature.qr.util.QRShareUtils
+import coil.imageLoader
+import coil.request.ImageRequest
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -55,6 +60,70 @@ fun rememberQrBitmap(content: String?): Bitmap? {
     return remember(content) {
         if (content.isNullOrBlank()) null
         else runCatching { QRCodeGenerator.generate(content, QRCodeGenerator.DEFAULT_SIZE_PX) }.getOrNull()
+    }
+}
+
+/**
+ * 生成「整张名片」位图：头像 + 昵称 + 编号 + 二维码 + 底部说明。
+ * 页面展示和保存/分享用的是同一张位图，避免出现「看到的是一张卡，存下来只有一个码」。
+ */
+@Composable
+fun rememberQrNameCard(
+    qr: Bitmap?,
+    title: String,
+    subtitle: String,
+    footer: String,
+    avatarUrl: String?,
+): Bitmap? {
+    val context = LocalContext.current
+    var avatar by remember(avatarUrl) { mutableStateOf<Bitmap?>(null) }
+    LaunchedEffect(avatarUrl) {
+        avatar = if (avatarUrl.isNullOrBlank()) null else withContext(Dispatchers.IO) {
+            runCatching {
+                val request = ImageRequest.Builder(context)
+                    .data(avatarUrl)
+                    .allowHardware(false)
+                    .size(256, 256)
+                    .build()
+                val result = context.imageLoader.execute(request)
+                (result.drawable as? BitmapDrawable)?.bitmap
+            }.getOrNull()
+        }
+    }
+    return remember(qr, title, subtitle, footer, avatar) {
+        if (qr == null) null
+        else runCatching { QRNameCardRenderer.render(qr, title, subtitle, footer, avatar) }.getOrNull()
+    }
+}
+
+/** 名片展示：白色圆角卡 + 轻投影，深色/浅色主题下都是同一张白底名片。 */
+@Composable
+fun QrNameCardImage(bitmap: Bitmap?, description: String, modifier: Modifier = Modifier) {
+    Surface(
+        modifier = modifier,
+        shape = RoundedCornerShape(20.dp),
+        color = Color.White,
+        shadowElevation = 3.dp,
+    ) {
+        if (bitmap != null) {
+            Image(
+                bitmap = bitmap.asImageBitmap(),
+                contentDescription = description,
+                modifier = Modifier.fillMaxWidth(),
+                contentScale = ContentScale.FillWidth,
+            )
+        } else {
+            Box(
+                modifier = Modifier.fillMaxWidth().aspectRatio(0.8f),
+                contentAlignment = Alignment.Center,
+            ) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    androidx.compose.material3.Icon(Icons.Rounded.QrCode2, contentDescription = null, tint = Color(0xFF444444))
+                    Spacer(Modifier.height(8.dp))
+                    Text("名片生成中…", color = Color(0xFF444444), style = MaterialTheme.typography.bodySmall)
+                }
+            }
+        }
     }
 }
 

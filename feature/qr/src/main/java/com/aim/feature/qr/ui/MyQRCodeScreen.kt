@@ -42,7 +42,17 @@ fun MyQRCodeScreen(
     var showRefreshConfirm by remember { mutableStateOf(false) }
     var localMessage by remember { mutableStateOf<String?>(null) }
     val invite = s.invite
-    val bitmap = rememberQrBitmap(invite?.inviteUrl)
+    val qrBitmap = rememberQrBitmap(invite?.inviteUrl)
+    val displayName = s.user?.displayName ?: "AIM 用户"
+    val aimID = s.user?.userID.orEmpty()
+    // 整张名片（头像+昵称+编号+二维码）既是页面展示内容，也是保存/分享的图片
+    val card = rememberQrNameCard(
+        qr = qrBitmap,
+        title = displayName,
+        subtitle = if (aimID.isBlank()) "" else "AIM ID：$aimID",
+        footer = "扫一扫上面的二维码图案，加我为朋友",
+        avatarUrl = s.user?.faceURL,
+    )
 
     Column(Modifier.fillMaxSize()) {
         AimTopBar(title = "我的二维码", onBack = onBack)
@@ -61,37 +71,10 @@ fun MyQRCodeScreen(
             ) {
                 AimSectionCard(modifier = Modifier.fillMaxWidth()) {
                     Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
-                        AimAvatar(
-                            name = s.user?.displayName ?: "AIM 用户",
-                            url = s.user?.faceURL,
-                            size = 76.dp,
-                        )
-                        Spacer(Modifier.height(10.dp))
-                        Text(
-                            text = s.user?.displayName ?: "AIM 用户",
-                            style = MaterialTheme.typography.titleLarge,
-                            fontWeight = FontWeight.SemiBold,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        Spacer(Modifier.height(4.dp))
-                        Text(
-                            text = "AIM ID：${s.user?.userID.orEmpty()}",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                        Spacer(Modifier.height(6.dp))
-                        Text(
-                            text = "扫描二维码，添加我为 AIM 好友",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            textAlign = TextAlign.Center,
-                        )
-                        Spacer(Modifier.height(18.dp))
-                        QrCodeCard(
-                            bitmap = bitmap,
-                            description = "我的 AIM 好友二维码",
-                            modifier = Modifier.fillMaxWidth(0.74f),
+                        QrNameCardImage(
+                            bitmap = card,
+                            description = "我的 AIM 好友二维码名片",
+                            modifier = Modifier.fillMaxWidth(0.92f),
                         )
                         if (invite.expireAt > 0) {
                             Spacer(Modifier.height(10.dp))
@@ -103,9 +86,9 @@ fun MyQRCodeScreen(
                         }
                         Spacer(Modifier.height(16.dp))
                         QrActionButtons(
-                            bitmap = bitmap,
+                            bitmap = card,
                             inviteUrl = invite.inviteUrl,
-                            imageFileName = "aim_friend_qr.png",
+                            imageFileName = "aim_friend_card.png",
                             onMessage = { localMessage = it },
                         )
                         Spacer(Modifier.height(10.dp))
@@ -136,7 +119,7 @@ fun MyQRCodeScreen(
                 }
                 Spacer(Modifier.height(10.dp))
                 Text(
-                    text = "好友扫码并确认后，会向你发送好友申请；刷新二维码后旧码将立即失效。",
+                    text = "保存或分享得到的就是上面这张名片；好友扫码并确认后会向你发送好友申请，刷新二维码后旧码将立即失效。",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     textAlign = TextAlign.Center,
