@@ -296,6 +296,14 @@ fun ChatScreen(
         }
     }
     LaunchedEffect(atBottom) { if (atBottom) newMessageCount = 0 }
+    // 微信式「回到最新消息」：上翻历史消息、离底部还差 3 条以上时出现
+    val showBackToLatest by remember {
+        derivedStateOf {
+            val info = listState.layoutInfo
+            val lastVisible = info.visibleItemsInfo.lastOrNull()?.index ?: 0
+            info.totalItemsCount > 0 && info.visibleItemsInfo.isNotEmpty() && lastVisible < info.totalItemsCount - 3
+        }
+    }
     val nearTop by remember { derivedStateOf { listState.firstVisibleItemIndex <= 2 } }
     LaunchedEffect(nearTop, s.isEnd, s.loading) {
         if (nearTop && !s.loading && !s.isEnd && !s.loadingMore) {
@@ -616,11 +624,13 @@ fun ChatScreen(
             if (s.loadingMore) {
                 Text("正在加载更早消息…", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.align(Alignment.TopCenter).padding(6.dp))
             }
-            // 微信式「N 条新消息」悬浮入口：不在底部时收到新消息出现，点击回到底部
-            if (newMessageCount > 0 && !atBottom) {
+            // 微信式悬浮入口：上翻历史时显示「回到最新消息」，期间收到新消息则显示「N 条新消息」
+            if (showBackToLatest) {
+                val hasNew = newMessageCount > 0
                 Surface(
                     shape = RoundedCornerShape(16.dp),
-                    color = MaterialTheme.colorScheme.primary,
+                    color = if (hasNew) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant,
+                    contentColor = if (hasNew) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
                     shadowElevation = 4.dp,
                     modifier = Modifier
                         .align(Alignment.BottomEnd)
@@ -637,14 +647,16 @@ fun ChatScreen(
                         Icon(
                             Icons.Rounded.KeyboardArrowDown,
                             contentDescription = null,
-                            tint = MaterialTheme.colorScheme.onPrimary,
                             modifier = Modifier.size(16.dp),
                         )
                         Spacer(Modifier.width(4.dp))
                         Text(
-                            if (newMessageCount > 99) "99+ 条新消息" else "$newMessageCount 条新消息",
+                            when {
+                                newMessageCount > 99 -> "99+ 条新消息"
+                                newMessageCount > 0 -> "$newMessageCount 条新消息"
+                                else -> "回到最新消息"
+                            },
                             style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.onPrimary,
                         )
                     }
                 }

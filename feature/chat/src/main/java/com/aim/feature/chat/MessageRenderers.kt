@@ -1,5 +1,7 @@
 package com.aim.feature.chat
 
+import android.graphics.Bitmap
+import android.media.MediaMetadataRetriever
 import android.net.Uri
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -8,6 +10,7 @@ import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.Image as ComposeImage
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -49,6 +52,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.collectAsState
@@ -56,11 +60,14 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.media3.common.MediaItem
@@ -80,6 +87,10 @@ import com.aim.core.model.MessageContent
 import com.aim.core.model.MentionElem
 import com.aim.core.model.MessageStatus
 import com.aim.core.navigation.LinkRouter
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import java.util.LinkedHashMap
+import kotlin.math.min
 import kotlin.math.roundToInt
 
 @Composable
@@ -138,7 +149,7 @@ fun ChatMessageRow(
     }
     // 图片和表情本身自带完整外观，走裸内容模式：气泡不再叠底色和内边距，
     // 表情像微信一样直接浮在聊天背景上，避免四周出现一块蓝色底板。
-    val bareMedia = body is MessageBody.Image || body is MessageBody.Sticker
+    val bareMedia = body is MessageBody.Image || body is MessageBody.Sticker || body is MessageBody.Video
     // 通话记录等系统类消息服务端不回 nickname，直接拿 sendID 当前两个字会露出用户 ID（如 "AI"）。
     // 兜底顺序：对方昵称（单聊用会话标题）→ 自己显示「我」→ 最后才退回 sendID。
     val senderLabel = message.senderNickname.ifBlank {
@@ -319,10 +330,15 @@ private fun ImageMessage(
         if (body.url.isNotBlank()) add(MediaUrl.resolve(body.url, mediaBaseUrl))
     }.distinct()
     val model = candidates.getOrNull(retry.coerceAtMost(candidates.lastIndex.coerceAtLeast(0))).orEmpty()
-    // 按图片真实宽高比计算显示尺寸，盒子与图片同比，ContentScale.Fit 就不会留出四周空隙。
-    val hasRatio = body.width > 0 && body.height > 0
-    val ratio = if (hasRatio) body.width.toFloat() / body.height.toFloat() else 4f / 3f
-    val (boxWidth, boxHeight) = imageDisplaySize(ratio)
+    // 微信式自适应：盒子严格按图片真实宽高比计算，宽度上限 220dp、高度上限 300dp；
+    // 只有消息体自带真实像素尺寸时才做「不放大」限制，避免用解码缩略图尺寸把气泡算得过小。
+    val density = LocalDensity.current.density
+    var decoded by remember(messageKey) { mutableStateOf<IntSize?>(null) }
+    val declared = if (body.width > 0 && body.height > 0) IntSize(body.width, body.height) else null
+    val ratio = (declared ?: decoded)?.let { it.width.toFloat() / it.height.toFloat() }
+    val (boxWidth, boxHeight) = remember(ratio, declared, density) {
+        adaptiveMediaSize(ratio = ratio, naturalPx = declared, density = density, maxWidth = 220f, maxHeight = 300f)
+    }
 
     if (candidates.isEmpty()) {
         FailedImageBox(width = 160.dp, height = 110.dp, text = "图片不可用")
@@ -343,10 +359,18 @@ private fun ImageMessage(
                     .crossfade(true)
                     .build(),
                 contentDescription = "图片消息",
-                // 未知原始宽高时用 Crop 填满，避免再出现四周留白。
-                contentScale = if (hasRatio) ContentScale.Fit else ContentScale.Crop,
+                // 始终等比完整显示：Crop 会把图片放大裁切，只剩中间一块，是「局部放大」的根因
+                contentScale = ContentScale.Fit,
                 onLoading = { loading = true; failed = false },
-                onSuccess = { loading = false; failed = false },
+                onSuccess = { state ->
+                    loading = false
+                    failed = false
+                    val d = state.result.drawable
+                    if (d.intrinsicWidth > 0 && d.intrinsicHeight > 0) {
+                        val px = IntSize(d.intrinsicWidth, d.intrinsicHeight)
+                        if (px != decoded) decoded = px
+                    }
+                },
                 onError = { loading = false; failed = true },
                 modifier = Modifier.fillMaxSize(),
             )
@@ -399,59 +423,175 @@ private fun FailedImageBox(width: androidx.compose.ui.unit.Dp, height: androidx.
 }
 
 /**
- * 微信式图片展示尺寸：盒子与图片同宽高比，最长边 220dp、最短边不小于 76dp，
- * 超长图总高限制在 300dp 内，保证图片铺满盒子、四周不出现气泡色空隙。
+ * 微信式媒体展示尺寸（图片/视频封面共用）：
+ * 1. 先按原始宽高比塞进 maxWidth × maxHeight 的可用区域（等比，不变形）；
+ * 2. 如果已知原始像素尺寸，则绝不放大小图（避免小图被拉大、糊成「局部放大」）；
+ * 3. 宽高比未知时退回 4:3 占位，等首帧/解码完成后自动按真实比例重算。
  */
-private fun imageDisplaySize(ratio: Float): Pair<Dp, Dp> {
-    val safe = ratio.takeIf { it.isFinite() && it > 0f } ?: 1f
-    val long = 220f
-    val minShort = 76f
-    var w: Float
-    var h: Float
-    if (safe >= 1f) {
-        w = long
-        h = long / safe
-    } else {
-        h = long
-        w = long * safe
+internal fun adaptiveMediaSize(
+    ratio: Float?,
+    naturalPx: IntSize?,
+    density: Float,
+    maxWidth: Float = 220f,
+    maxHeight: Float = 300f,
+    fallbackRatio: Float = 4f / 3f,
+): Pair<Dp, Dp> {
+    val safeDensity = if (density > 0f && density.isFinite()) density else 1f
+    val naturalRatio = naturalPx
+        ?.takeIf { it.width > 0 && it.height > 0 }
+        ?.let { it.width.toFloat() / it.height.toFloat() }
+    val r = (ratio ?: naturalRatio)?.takeIf { it.isFinite() && it > 0f } ?: fallbackRatio
+
+    // 等比塞进 maxWidth × maxHeight：宽图吃满宽度，长竖图吃满高度
+    var w = min(maxWidth, maxHeight * r)
+    var h = w / r
+    // 不放大：显示尺寸不超过图片/封面自身的像素尺寸（换算成 dp）
+    if (naturalPx != null && naturalPx.width > 0 && naturalPx.height > 0) {
+        val nativeW = naturalPx.width / safeDensity
+        val nativeH = naturalPx.height / safeDensity
+        if (nativeW < w || nativeH < h) {
+            val k = min(nativeW / w, nativeH / h)
+            if (k > 0f && k.isFinite()) {
+                w *= k
+                h *= k
+            }
+        }
     }
-    if (w < minShort) {
-        val k = minShort / w
-        w *= k
-        h *= k
-    }
-    if (h < minShort) {
-        val k = minShort / h
-        h *= k
-        w *= k
-    }
-    val maxHeight = 300f
-    if (h > maxHeight) {
-        val k = maxHeight / h
-        h *= k
-        w *= k
-    }
-    return w.dp to h.dp
+    return w.coerceAtLeast(1f).dp to h.coerceAtLeast(1f).dp
 }
 
 @Composable
 private fun VideoMessage(body: MessageBody.Video, mediaBaseUrl: String) {
     var play by remember { mutableStateOf(false) }
+    var natural by remember { mutableStateOf<IntSize?>(null) }
+    val density = LocalDensity.current.density
     val thumb = MediaUrl.resolve(body.thumbUrl, mediaBaseUrl)
     val local = body.localUri.trim().takeIf { it.isNotBlank() && !it.startsWith("http") }
     val video = local ?: MediaUrl.resolve(body.url, mediaBaseUrl)
-    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.clickable(enabled = video.isNotBlank()) { play = true }) {
-        Box(Modifier.size(width = 70.dp, height = 70.dp).clip(AimShapes.sm).background(Color.Black.copy(alpha = 0.25f)), contentAlignment = Alignment.Center) {
-            if (thumb.isNotBlank()) AsyncImage(model = thumb, contentDescription = "视频封面", contentScale = ContentScale.Crop, modifier = Modifier.size(70.dp))
-            Icon(Icons.Rounded.PlayArrow, contentDescription = "播放视频", tint = Color.White, modifier = Modifier.size(30.dp))
+    // 服务端没给封面时，从本地文件或视频地址抽首帧，避免气泡里只剩一个播放图标
+    val coverSource = if (thumb.isNotBlank()) null else (local ?: MediaUrl.resolve(body.url, mediaBaseUrl))
+    val localFrameState by rememberVideoFirstFrame(coverSource)
+    val localFrame = localFrameState
+    val naturalFrame = localFrame?.let { IntSize(it.width, it.height) }
+    val ratio = (natural ?: naturalFrame)?.let { it.width.toFloat() / it.height.toFloat() }
+    val (boxWidth, boxHeight) = remember(ratio, natural, naturalFrame, density) {
+        // 封面比例已知即可；视频气泡不做「不放大」限制（微信里视频默认占满宽度）
+        adaptiveMediaSize(ratio = ratio, naturalPx = null, density = density, maxWidth = 220f, maxHeight = 276f)
+    }
+    val hasCover = thumb.isNotBlank() || localFrame != null
+    Box(
+        modifier = Modifier
+            .size(width = boxWidth, height = boxHeight)
+            .clip(AimShapes.sm)
+            .background(Color.Black.copy(alpha = if (hasCover) 0.85f else 0.25f))
+            .clickable(enabled = video.isNotBlank()) { play = true },
+        contentAlignment = Alignment.Center,
+    ) {
+        when {
+            thumb.isNotBlank() -> AsyncImage(
+                model = thumb,
+                contentDescription = "视频封面",
+                contentScale = ContentScale.Crop,
+                onSuccess = { state ->
+                    val d = state.result.drawable
+                    if (d.intrinsicWidth > 0 && d.intrinsicHeight > 0) {
+                        val px = IntSize(d.intrinsicWidth, d.intrinsicHeight)
+                        if (px != natural) natural = px
+                    }
+                },
+                modifier = Modifier.fillMaxSize(),
+            )
+            localFrame != null -> ComposeImage(
+                bitmap = localFrame.asImageBitmap(),
+                contentDescription = "视频封面",
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize(),
+            )
         }
-        Spacer(Modifier.width(8.dp))
-        Column {
-            Text("视频", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
-            Text(if (body.duration > 0) AimFormat.duration(body.duration.toLong()) else body.name, style = MaterialTheme.typography.labelSmall)
+        // 微信式：居中半透明圆形播放按钮
+        Box(
+            Modifier.size(if (hasCover) 44.dp else 40.dp).clip(CircleShape).background(Color.Black.copy(alpha = 0.35f)),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                Icons.Rounded.PlayArrow,
+                contentDescription = "播放视频",
+                tint = Color.White,
+                modifier = Modifier.size(if (hasCover) 28.dp else 26.dp),
+            )
+        }
+        // 右下角时长角标
+        if (body.duration > 0) {
+            Text(
+                AimFormat.duration(body.duration.toLong()),
+                style = MaterialTheme.typography.labelSmall,
+                color = Color.White,
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(6.dp)
+                    .clip(RoundedCornerShape(4.dp))
+                    .background(Color.Black.copy(alpha = 0.45f))
+                    .padding(horizontal = 5.dp, vertical = 1.dp),
+            )
         }
     }
     if (play) VideoPlayerDialog(url = video, onDismiss = { play = false })
+}
+
+/** 视频首帧小缓存：避免列表滚动时对同一视频反复抽帧（最多 24 张，抽取时已缩小到 480px 内）。 */
+private object VideoFrameCache {
+    private const val MAX = 24
+    private val map = object : LinkedHashMap<String, Bitmap>(MAX, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Bitmap>?): Boolean = size > MAX
+    }
+
+    fun get(key: String): Bitmap? = synchronized(map) { map[key] }
+
+    fun put(key: String, bitmap: Bitmap) {
+        synchronized(map) { map[key] = bitmap }
+    }
+}
+
+/**
+ * 抽视频首帧作为封面：本地文件 / content URI 直接读，远端地址按 URL 读；
+ * 没有封面时气泡不再是「只有一个播放图标」。
+ */
+@Composable
+private fun rememberVideoFirstFrame(source: String?): androidx.compose.runtime.State<Bitmap?> {
+    val context = LocalContext.current
+    return produceState<Bitmap?>(initialValue = source?.let { VideoFrameCache.get(it) }, source) {
+        val src = source?.trim().orEmpty()
+        if (src.isEmpty()) {
+            value = null
+            return@produceState
+        }
+        VideoFrameCache.get(src)?.let {
+            value = it
+            return@produceState
+        }
+        val frame = withContext(Dispatchers.IO) {
+            runCatching {
+                val retriever = MediaMetadataRetriever()
+                try {
+                    when {
+                        src.startsWith("content://") -> retriever.setDataSource(context, Uri.parse(src))
+                        src.startsWith("http://") || src.startsWith("https://", ignoreCase = true) ->
+                            retriever.setDataSource(src, emptyMap<String, String>())
+                        else -> retriever.setDataSource(src.removePrefix("file://"))
+                    }
+                    if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O_MR1) {
+                        retriever.getScaledFrameAtTime(0, MediaMetadataRetriever.OPTION_CLOSEST_SYNC, 480, 480)
+                    } else {
+                        retriever.getFrameAtTime(0, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                    }
+                } finally {
+                    runCatching { retriever.release() }
+                }
+            }.getOrNull()
+        }
+        if (frame != null) VideoFrameCache.put(src, frame)
+        value = frame
+    }
 }
 
 private fun buildVideoPlayer(context: android.content.Context, uri: Uri): ExoPlayer {
