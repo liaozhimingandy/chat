@@ -125,8 +125,9 @@ class AuthRepository @Inject constructor(
     }
 
     private fun handleBusinessEvent(raw: String) {
-        val obj = runCatching { JSONObject(raw) }.getOrNull() ?: return
-        if (obj.optString("key") != "auth.device") return
+        val obj = runCatching { JSONObject(raw) }.getOrNull()
+        android.util.Log.i("AuthRepo", "business event raw=$raw parsed=${obj != null}")
+        if (obj == null || obj.optString("key") != "auth.device") return
         val data = obj.optString("data")
         if (data.isNotBlank()) _deviceEvents.tryEmit(data)
     }

@@ -350,6 +350,7 @@ class AimSdkEventAdapter @Inject constructor(
 
     private suspend fun handleBusiness(raw: String?) {
         val text = raw?.takeIf { it.isNotBlank() } ?: return
+        android.util.Log.i("AimSdkEvent", "business event raw=$text")
         emit(AimSdkEvent.BusinessMessage(text))
         dispatch(businessListeners) { it.onCustomBusinessMessage(text) }
     }
