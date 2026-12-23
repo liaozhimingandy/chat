@@ -27,10 +27,14 @@ class CallStateRulesTest {
         )
     }
 
-    @Test fun groupConnectedDoesNotRequireRemoteParticipant() {
+    @Test fun groupStillConnectingWithoutRemoteParticipant() {
+        assertEquals(
+            CallPhase.CONNECTING,
+            CallStateRules.derivePhase(true, true, mediaConnected = true, remotePresent = false, groupCall = true),
+        )
         assertEquals(
             CallPhase.CONNECTED,
-            CallStateRules.derivePhase(true, true, mediaConnected = true, remotePresent = false, groupCall = true),
+            CallStateRules.derivePhase(true, true, mediaConnected = true, remotePresent = true, groupCall = true),
         )
     }
 

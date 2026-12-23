@@ -11,9 +11,9 @@ enum class CallPhase {
 /** Pure state/timer rules for the call UI so timing and terminal transitions are unit-testable. */
 object CallStateRules {
     /**
-     * 1:1 calls become CONNECTED only after server acceptance AND a connected LiveKit room with
-     * at least one remote participant. Group calls become CONNECTED after server acceptance and a
-     * connected LiveKit room. Transient media loss enters RECONNECTING instead of ending.
+     * 1:1 和群通话都必须在服务端接受后，本地媒体连接成功且房间内已有远端参与者才进入 CONNECTED。
+     * 群通话发起者自己进入房间不算“有人加入”，避免无人接听/无人加入时界面提前计时。
+     * Transient media loss enters RECONNECTING instead of ending.
      */
     fun derivePhase(
         outgoing: Boolean,
@@ -24,7 +24,7 @@ object CallStateRules {
         mediaReconnecting: Boolean = false,
     ): CallPhase {
         if (accepted && mediaReconnecting) return CallPhase.RECONNECTING
-        if (accepted && mediaConnected && (groupCall || remotePresent)) return CallPhase.CONNECTED
+        if (accepted && mediaConnected && remotePresent) return CallPhase.CONNECTED
         if (accepted) return CallPhase.CONNECTING
         return if (outgoing) CallPhase.OUTGOING else CallPhase.INCOMING
     }
