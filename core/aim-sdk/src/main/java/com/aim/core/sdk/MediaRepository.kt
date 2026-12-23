@@ -1,13 +1,15 @@
 package com.aim.core.sdk
 
-import android.app.DownloadManager
 import android.content.Context
 import android.net.Uri
 import android.os.Environment
 import android.provider.OpenableColumns
 import com.aim.core.common.AimError
+import com.aim.core.common.AimTls
 import com.aim.core.model.UploadedMedia
 import dagger.hilt.android.qualifiers.ApplicationContext
+import okhttp3.OkHttpClient
+import okhttp3.Request
 import java.io.File
 import java.io.FileOutputStream
 import javax.inject.Inject
@@ -41,17 +43,40 @@ class MediaRepository @Inject constructor(
         }
     }
 
-    /** Enqueue a real system download for a received file URL; no private duplicate cache is introduced. */
+    /** 后台下载收到的文件到 App 外部下载目录；复用 App 内置根证书，兼容私有 CA 的 HTTPS。 */
     fun enqueueSystemDownload(url: String, fileName: String, mime: String): Long {
         if (url.isBlank()) throw AimError(1001, "文件地址为空")
-        val manager = context.getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
-        val request = DownloadManager.Request(Uri.parse(url))
-            .setTitle(fileName)
-            .setDescription("AIM 文件下载")
-            .setMimeType(mime.ifBlank { "application/octet-stream" })
-            .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
-            .setDestinationInExternalFilesDir(context, Environment.DIRECTORY_DOWNLOADS, fileName.replace(Regex("[/\\\\]"), "_"))
-        return manager.enqueue(request)
+        val safeName = fileName.replace(Regex("[/\\\\]"), "_").ifBlank { "aim_file" }
+        val dir = context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS)
+            ?: File(context.cacheDir, "downloads")
+        dir.mkdirs()
+        val target = File(dir, safeName)
+        val request = Request.Builder().url(url).build()
+        Thread {
+            runCatching {
+                downloadClient.newCall(request).execute().use { resp ->
+                    if (!resp.isSuccessful) return@use
+                    val body = resp.body ?: return@use
+                    val tmp = File(dir, ".${safeName}.part")
+                    body.byteStream().use { input -> tmp.outputStream().use { output -> input.copyTo(output) } }
+                    if (tmp.length() > 0L) {
+                        if (target.exists()) target.delete()
+                        if (!tmp.renameTo(target)) {
+                            tmp.copyTo(target, overwrite = true)
+                            tmp.delete()
+                        }
+                    }
+                }
+            }
+        }.start()
+        return System.nanoTime()
+    }
+
+    private val downloadClient: OkHttpClient by lazy {
+        val material = AimTls.material(context)
+        OkHttpClient.Builder()
+            .sslSocketFactory(material.socketFactory, material.trustManager)
+            .build()
     }
 
     private fun queryFileMeta(uri: Uri): Triple<String, Long, String> {

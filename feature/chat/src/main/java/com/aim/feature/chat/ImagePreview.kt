@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.ChatBubbleOutline
+import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Forward
@@ -67,6 +68,7 @@ fun ImagePreviewDialog(
     onSave: (() -> Unit)? = null,
     onForward: (() -> Unit)? = null,
     onLocate: (() -> Unit)? = null,
+    onFavoriteSticker: (() -> Unit)? = null,
 ) {
     val local = body.localUri.trim()
     val previewUrl = MediaUrl.resolve(body.thumbUrl, mediaBaseUrl).ifBlank { MediaUrl.resolve(body.url, mediaBaseUrl) }
@@ -205,11 +207,11 @@ fun ImagePreviewDialog(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .navigationBarsPadding()
-                    .padding(bottom = if (onSave != null || onForward != null || onLocate != null) 78.dp else 18.dp),
+                    .padding(bottom = if (onSave != null || onForward != null || onLocate != null || onFavoriteSticker != null) 78.dp else 18.dp),
             )
 
             // 微信式底部操作条：保存到相册 / 转发 / 定位到聊天
-            if (onSave != null || onForward != null || onLocate != null) {
+            if (onSave != null || onForward != null || onLocate != null || onFavoriteSticker != null) {
                 Row(
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
@@ -220,6 +222,7 @@ fun ImagePreviewDialog(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     onSave?.let { PreviewAction(Icons.Rounded.Download, "保存", it) }
+                    onFavoriteSticker?.let { PreviewAction(Icons.Rounded.FavoriteBorder, "收藏表情", it) }
                     onForward?.let { PreviewAction(Icons.Rounded.Forward, "转发", it) }
                     onLocate?.let { PreviewAction(Icons.Rounded.ChatBubbleOutline, "定位到聊天", it) }
                 }

@@ -1,23 +1,23 @@
 <?xml version="1.0" encoding="utf-8"?>
 <network-security-config>
     <!-- Release/production: trust Android system CAs plus the bundled AIM root CA (res/raw/root.crt).
-         cleartextTrafficPermitted 打开到 true，是因为内置浏览器需要按用户选择加载明文 http 网页；
-         真正的开关在应用层：「设置 → 通用 → 允许打开明文网页」默认关闭，
-         且每次打开 http 页面都会先弹风险提示（见 feature:browser 的明文闸门）。
-         AIM 自身的服务地址仍是 https / wss，不依赖这里放开。 -->
+         AIM production endpoints use HTTPS/WSS only; cleartext remains allowed at base level solely
+         for the in-app browser because users may explicitly choose to open plain http pages there.
+         That browser gate is an app-layer switch that is off by default and warns on every http open. -->
     <base-config cleartextTrafficPermitted="true">
         <trust-anchors>
             <certificates src="system" />
-            <!-- 自定义根证书：生产 HTTPS 使用私有 CA 时由 WebView / 系统网络栈信任 -->
+            <!-- 自定义根证书：生产 HTTPS 使用私有 CA，来源 chat/ca/root.crt -->
             <certificates src="@raw/root" />
         </trust-anchors>
     </base-config>
 
-    <!-- Formal production endpoints (reserved, not deployed in this LAN-test round).
-         Trust system CAs plus the bundled AIM root CA; hostname/validity/chain checks stay enabled. -->
+    <!-- AIM 生产对外域名强制 HTTPS/WSS，不允许明文回退。 -->
     <domain-config cleartextTrafficPermitted="false">
-        <domain includeSubdomains="false">api-im.alsoapp.com</domain>
-        <domain includeSubdomains="false">api-ws.alsoapp.com</domain>
+        <domain includeSubdomains="false">api.aim.alsoapp.com</domain>
+        <domain includeSubdomains="false">ws.aim.alsoapp.com</domain>
+        <domain includeSubdomains="false">file.aim.alsoapp.com</domain>
+        <domain includeSubdomains="false">rtc.aim.alsoapp.com</domain>
         <trust-anchors>
             <certificates src="system" />
             <certificates src="@raw/root" />

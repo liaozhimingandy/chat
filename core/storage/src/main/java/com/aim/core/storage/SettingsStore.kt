@@ -421,9 +421,10 @@ class SettingsStore @Inject constructor(
         stringPreferencesKey("system_notice_dismissed_${hash(userID)}")
 
     companion object {
-        val DEFAULT_API: String = if (BuildConfig.DEBUG) "http://192.168.0.105:10002" else "https://api-im.alsoapp.com"
-        val DEFAULT_WS: String = if (BuildConfig.DEBUG) "ws://192.168.0.105:10001" else "wss://api-ws.alsoapp.com"
-        val DEFAULT_BROKER: String = if (BuildConfig.DEBUG) "http://192.168.0.105:10002" else "https://api-im.alsoapp.com"
+        // 生产服务统一使用 HTTPS/WSS 安全访问（根证书内嵌于 App，见 res/raw/root.crt）。
+        val DEFAULT_API: String = "https://api.aim.alsoapp.com"
+        val DEFAULT_WS: String = "wss://ws.aim.alsoapp.com"
+        val DEFAULT_BROKER: String = "https://api.aim.alsoapp.com"
         private val KEY_API = stringPreferencesKey("server_api")
         private val KEY_WS = stringPreferencesKey("server_ws")
         private val KEY_BROKER = stringPreferencesKey("server_broker")

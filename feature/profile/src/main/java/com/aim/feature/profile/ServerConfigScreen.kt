@@ -65,11 +65,11 @@ fun ServerConfigScreen(
                 Text("保存后退出登录并重新登录生效。", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             AimSectionCard(title = "服务端地址") {
-                AimTextField(api, { api = it }, label = "HTTP API", placeholder = "https://api-im.alsoapp.com")
+                AimTextField(api, { api = it }, label = "HTTP API", placeholder = "https://api.aim.alsoapp.com")
                 Spacer(Modifier.height(10.dp))
-                AimTextField(ws, { ws = it }, label = "WebSocket Gateway", placeholder = "wss://api-ws.alsoapp.com")
+                AimTextField(ws, { ws = it }, label = "WebSocket Gateway", placeholder = "wss://ws.aim.alsoapp.com")
                 Spacer(Modifier.height(10.dp))
-                AimTextField(broker, { broker = it }, label = "Token Broker", placeholder = "https://api-im.alsoapp.com")
+                AimTextField(broker, { broker = it }, label = "Token Broker", placeholder = "https://api.aim.alsoapp.com")
                 Spacer(Modifier.height(14.dp))
                 AimPrimaryButton(
                     text = "保存服务地址",

@@ -6,15 +6,58 @@ import java.nio.charset.StandardCharsets
 
 sealed interface MessageBody {
     data class Text(val text: String) : MessageBody
+    data class AtText(
+        val text: String,
+        val mentions: List<MentionElem> = emptyList(),
+        val quotedSender: String = "",
+        val quotedText: String = "",
+    ) : MessageBody
     data class Image(val url: String, val thumbUrl: String, val width: Int, val height: Int, val name: String, val localUri: String = "") : MessageBody
     data class Video(val url: String, val thumbUrl: String, val duration: Int, val name: String, val localUri: String = "") : MessageBody
     data class Voice(val url: String, val duration: Int, val localPath: String = "") : MessageBody
     data class File(val url: String, val name: String, val size: Long, val mime: String) : MessageBody
-    data class Location(val latitude: Double, val longitude: Double, val description: String) : MessageBody
+    data class Location(
+        val latitude: Double,
+        val longitude: Double,
+        val description: String,
+        /** 地点名称，可为空（不做强制地理编码）。 */
+        val name: String = "",
+        val address: String = "",
+        /** 权威坐标系标签，见 CoordinateTransform；消息里坐标始终是 WGS84。 */
+        val coordinateSystem: String = "WGS84",
+        /** 水平精度（米），0 表示未知。 */
+        val horizontalAccuracy: Double = 0.0,
+        val locationType: String = "static",
+    ) : MessageBody {
+        val hasName: Boolean get() = name.isNotBlank()
+        /** 卡片主标题：名称优先，其次描述，最后兜底文案。 */
+        val title: String get() = name.ifBlank { description }.ifBlank { "位置" }
+        val coordinatesText: String get() = String.format("%.5f, %.5f", latitude, longitude)
+        /** 精度差于 100 米视为粗略定位，卡片上要明确标注；0 表示系统未上报，单独显示"精度未知"。 */
+        val coarse: Boolean get() = horizontalAccuracy > 100.0
+        val accuracyText: String get() = when {
+            horizontalAccuracy <= 0.0 -> "精度未知"
+            horizontalAccuracy < 1.0 -> "精度约 1 米内"
+            horizontalAccuracy > 100.0 -> "粗略定位，约 ${horizontalAccuracy.toInt()} 米"
+            else -> "精度约 ${horizontalAccuracy.toInt()} 米"
+        }
+    }
     data class Quote(val text: String, val quotedSender: String, val quotedText: String) : MessageBody
     data class Merge(val title: String, val summary: List<String>, val count: Int) : MessageBody
     data class Card(val userID: String, val nickname: String, val faceURL: String) : MessageBody
-    data class Sticker(val url: String) : MessageBody
+    data class Sticker(
+        val packID: String = "",
+        val stickerID: String = "",
+        val assetID: String = "",
+        val format: String = "png",
+        val thumbnail: String = "",
+        val altText: String = "表情",
+        val version: Int = 1,
+        val url: String = "",
+    ) : MessageBody {
+        val hasStableAsset: Boolean get() = assetID.isNotBlank()
+        val animated: Boolean get() = format == "gif" || format == "webp_animated"
+    }
     data class CallRecord(
         val callID: String,
         val video: Boolean,
@@ -105,7 +148,15 @@ object MessageContent {
             }
             ContentTypes.AT_TEXT -> {
                 val obj = parseObject(raw)
-                MessageBody.Text(obj?.optString("text") ?: normalizeTextPayload(raw))
+                val text = obj?.optString("text")?.takeIf { it.isNotEmpty() } ?: normalizeTextPayload(raw)
+                val mentions = parseMentions(obj, text)
+                val quoted = obj?.optJSONObject("quoteMessage")
+                val quotedSender = quoted?.optString("senderNickname").orEmpty()
+                val quotedText = quoted?.let {
+                    val ct = it.optInt("contentType", ContentTypes.TEXT)
+                    decode(ChatMessage("", "", "", "", "", 1, ct, it.optString("content"), 0, MessageStatus.SENT)).shortText()
+                }.orEmpty()
+                MessageBody.AtText(text, mentions, quotedSender, quotedText)
             }
             ContentTypes.PICTURE -> {
                 val obj = unwrapMediaElem(parseObject(raw))
@@ -152,10 +203,21 @@ object MessageContent {
             }
             ContentTypes.LOCATION -> {
                 val obj = parseObject(raw)
+                val lat = obj?.optString("latitude")?.toDoubleOrNull() ?: obj?.optDouble("latitude") ?: 0.0
+                val lng = obj?.optString("longitude")?.toDoubleOrNull() ?: obj?.optDouble("longitude") ?: 0.0
+                val name = obj?.optString("name").orEmpty()
+                val description = obj?.optString("description").orEmpty()
                 MessageBody.Location(
-                    obj?.optString("latitude")?.toDoubleOrNull() ?: obj?.optDouble("latitude") ?: 0.0,
-                    obj?.optString("longitude")?.toDoubleOrNull() ?: obj?.optDouble("longitude") ?: 0.0,
-                    obj?.optString("description") ?: "位置",
+                    latitude = lat,
+                    longitude = lng,
+                    // 旧消息只有 description；新消息名称/描述可能都为空，卡片自行兜底。
+                    description = description.ifBlank { name },
+                    name = name,
+                    address = obj?.optString("address").orEmpty(),
+                    coordinateSystem = obj?.optString("coordinateSystem").orEmpty().ifBlank { "WGS84" }.uppercase(),
+                    horizontalAccuracy = obj?.optString("horizontalAccuracy")?.toDoubleOrNull()
+                        ?: obj?.optDouble("horizontalAccuracy", 0.0) ?: 0.0,
+                    locationType = obj?.optString("locationType").orEmpty().ifBlank { "static" },
                 )
             }
             ContentTypes.QUOTE -> {
@@ -181,8 +243,8 @@ object MessageContent {
             }
             ContentTypes.CUSTOM -> {
                 val obj = parseObject(raw)
-                val isSticker = obj?.optString("customType") == "sticker" && !obj.optString("url").isNullOrBlank()
-                if (isSticker) MessageBody.Sticker(obj?.optString("url").orEmpty())
+                val sticker = parseSticker(obj)
+                if (sticker != null) sticker
                 else MessageBody.Unsupported(type, obj?.optString("description") ?: raw.ifBlank { "[自定义消息]" })
             }
             ContentTypes.VOICE_CALL, ContentTypes.VIDEO_CALL -> {
@@ -201,10 +263,46 @@ object MessageContent {
     }
 
     /**
+     * Parses both the legacy top-level sticker shape and the standard SDK CustomElem envelope
+     * `{data:"<payload json>", extension:"sticker", description:"[表情]"}`.
+     */
+    private fun parseSticker(obj: JSONObject?): MessageBody.Sticker? {
+        obj ?: return null
+        val candidates = ArrayList<JSONObject>(4)
+        if (obj.optString("customType") == "sticker") candidates.add(obj)
+        val ext = obj.optString("extension")
+        obj.optJSONObject("data")?.let { candidates.add(it) }
+        val dataStr = obj.opt("data") as? String
+        if (!dataStr.isNullOrBlank() && dataStr.trimStart().startsWith("{")) {
+            parseObject(dataStr.trim())?.let { candidates.add(it) }
+        }
+        obj.optJSONObject("sticker")?.let { candidates.add(it) }
+        for (candidate in candidates) {
+            val payload = StickerPayload.fromJson(candidate) ?: continue
+            if (payload.assetID.isBlank() && payload.url.isBlank()) continue
+            if (ext.isNotBlank() && ext != "sticker" && obj.optString("customType") != "sticker" && candidate === obj) continue
+            return MessageBody.Sticker(
+                packID = payload.packID,
+                stickerID = payload.stickerID,
+                assetID = payload.assetID,
+                format = payload.format.ifBlank { "png" },
+                thumbnail = payload.thumbnail,
+                altText = payload.altText.ifBlank { "表情" },
+                version = payload.version,
+                url = payload.url,
+            )
+        }
+        return null
+    }
+
+    /**
      * SendMessage callbacks return MsgStruct with `content` cleared but typed `*Elem` objects populated.
      * Rebuild the content payload from those elements so sent media/quote/notice messages render immediately.
      */
     private fun contentFromElem(raw: JSONObject, contentType: Int): String {
+        if (contentType == ContentTypes.AT_TEXT) {
+            raw.optJSONObject("atTextElem")?.let { return it.toString() }
+        }
         if (contentType == ContentTypes.TEXT || contentType == ContentTypes.AT_TEXT || contentType == ContentTypes.ADVANCED_TEXT) {
             val text = raw.optJSONObject("textElem")?.optString("content")
                 ?: raw.optJSONObject("atTextElem")?.optString("text")
@@ -296,11 +394,12 @@ object MessageContent {
 
     fun MessageBody.shortText(): String = when (this) {
         is MessageBody.Text -> text.replace("\n", " ")
+        is MessageBody.AtText -> text.replace("\n", " ").ifBlank { "[@消息]" }
         is MessageBody.Image -> "[图片]"
         is MessageBody.Video -> "[视频]"
         is MessageBody.Voice -> "[语音]"
         is MessageBody.File -> "[文件] $name"
-        is MessageBody.Location -> "[位置] $description"
+        is MessageBody.Location -> "[位置] $title".trim()
         is MessageBody.Quote -> text.replace("\n", " ").ifBlank { "[引用消息]" }
         is MessageBody.Merge -> "[聊天记录] $title"
         is MessageBody.Card -> "[名片] ${nickname.ifBlank { userID }}"
@@ -308,6 +407,67 @@ object MessageContent {
         is MessageBody.CallRecord -> if (video) "视频通话" else "语音通话"
         is MessageBody.Notice -> label
         is MessageBody.Unsupported -> text.ifBlank { "[消息]" }
+    }
+
+    private fun parseMentions(obj: JSONObject?, text: String): List<MentionElem> {
+        if (obj == null) return emptyList()
+        val array = obj.optJSONArray("mentions")
+        if (array != null && array.length() > 0) {
+            val parsed = (0 until array.length()).mapNotNull { i ->
+                val m = array.optJSONObject(i) ?: return@mapNotNull null
+                val type = m.optString("type")
+                if (type != MentionTypes.USER && type != MentionTypes.ALL) return@mapNotNull null
+                val start = m.optInt("start", -1)
+                val length = m.optInt("length", 0)
+                if (start < 0 || length <= 0 || start + length > text.length) return@mapNotNull null
+                val userID = m.optString("userID")
+                val rawName = m.optString("displayName")
+                val displayName = rawName.ifBlank { if (type == MentionTypes.ALL) MentionTypes.ALL_NAME else userID }
+                MentionElem(
+                    type = type,
+                    userID = if (type == MentionTypes.ALL) "" else userID,
+                    displayName = displayName,
+                    start = start,
+                    length = length,
+                    order = m.optInt("order", i),
+                )
+            }.sortedBy { it.order }
+            if (parsed.isNotEmpty()) return parsed
+        }
+        // 历史 AtText 只有 atUserList / atUsersInfo：按出现位置推导可点击区间用于展示。
+        val users = obj.optJSONArray("atUserList")
+        if (users == null || users.length() == 0) return emptyList()
+        val names = mutableMapOf<String, String>()
+        val infos = obj.optJSONArray("atUsersInfo")
+        if (infos != null) {
+            for (i in 0 until infos.length()) {
+                val info = infos.optJSONObject(i) ?: continue
+                val uid = info.optString("atUserID").ifBlank { info.optString("atUserId") }
+                val nick = info.optString("groupNickname").ifBlank { info.optString("atUserNickname") }
+                if (uid.isNotBlank() && nick.isNotBlank()) names[uid] = nick
+            }
+        }
+        val result = mutableListOf<MentionElem>()
+        var cursor = 0
+        for (i in 0 until users.length()) {
+            val uid = users.optString(i)
+            if (uid.isBlank()) continue
+            val isAll = uid == MentionTypes.ALL_TAG
+            val name = if (isAll) MentionTypes.ALL_NAME else names[uid].orEmpty().ifBlank { uid }
+            val label = "@$name"
+            val start = text.indexOf(label, cursor)
+            if (start < 0) continue
+            result += MentionElem(
+                type = if (isAll) MentionTypes.ALL else MentionTypes.USER,
+                userID = if (isAll) "" else uid,
+                displayName = name,
+                start = start,
+                length = label.length,
+                order = result.size,
+            )
+            cursor = start + label.length
+        }
+        return result
     }
 
     private fun parseObject(raw: String): JSONObject? {

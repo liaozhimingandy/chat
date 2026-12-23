@@ -2,6 +2,7 @@ package com.aim.core.sdk
 
 import android.content.Context
 import com.aim.core.common.AimError
+import com.aim.core.common.AimTls
 import com.aim.core.model.AimDevice
 import com.aim.core.model.AimDeviceEvent
 import com.aim.core.model.AimDeviceEventsPage

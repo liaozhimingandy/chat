@@ -4,6 +4,9 @@ import com.aim.core.common.AimAppState
 import com.aim.core.common.AimSoundPlayer
 import com.aim.core.common.AimVoicePlayer
 import com.aim.core.model.CapabilityNotes
+import com.aim.core.model.ContentTypes
+import com.aim.core.model.MessageBody
+import com.aim.core.model.MessageContent
 import com.aim.core.model.ConversationIds
 import com.aim.core.sdk.AimSdkManager
 import com.aim.core.sdk.ConversationRepository
@@ -119,6 +122,15 @@ class NotificationCoordinator @Inject constructor(
         val title = item?.title?.ifBlank { null }
             ?: if (m.groupID.isNotBlank()) (m.groupID.ifBlank { "群聊" }) else sender.ifBlank { "AIM 新消息" }
         val body = runCatching { m.preview }.getOrNull()?.ifBlank { null } ?: "[新消息]"
+        // 只有真实 @ 到当前登录用户的群消息才使用 @ 提醒文案；未命中的群成员按普通消息通知。
+        val atMe = runCatching {
+            if (m.contentType != ContentTypes.AT_TEXT) false else {
+                val at = MessageContent.decode(m) as? MessageBody.AtText
+                at?.mentions?.any { it.isAll || it.userID == me } == true
+            }
+        }.getOrDefault(false)
+        val notificationTitle = if (atMe) "${title}（有人@你）" else title
+        val notificationBody = if (atMe) "@你：$body" else body
         val time = m.sendTime.takeIf { it > 0 } ?: event.receivedAt
         // ConversationRepository refresh is asynchronous, so item.unreadCount may lag one or
         // more events behind. Keep a monotonic local estimate and take the larger value so
@@ -139,9 +151,9 @@ class NotificationCoordinator @Inject constructor(
         helper.postMessage(
             accountID = me,
             conversationID = convID,
-            conversationTitle = title,
+            conversationTitle = notificationTitle,
             sender = sender,
-            body = body,
+            body = notificationBody,
             time = time,
             unreadCount = unread,
             previewVisible = preview,

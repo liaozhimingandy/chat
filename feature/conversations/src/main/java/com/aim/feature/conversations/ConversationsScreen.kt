@@ -682,6 +682,16 @@ private fun ConversationRow(
                     )
                     Spacer(Modifier.width(2.dp))
                 }
+                if (item.hasMentionReminder) {
+                    Text(
+                        item.mentionLabel,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = AimColor.Danger,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1,
+                    )
+                    Spacer(Modifier.width(2.dp))
+                }
                 val previewText = when {
                     item.draft.isNotBlank() -> item.draft.replace("\n", " ")
                     item.failed -> "发送失败：${item.preview}"

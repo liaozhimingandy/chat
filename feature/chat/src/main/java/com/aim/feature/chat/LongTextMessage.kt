@@ -18,6 +18,7 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -36,8 +37,17 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.compose.foundation.text.ClickableText
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.style.TextDecoration
+import com.aim.core.common.link.LinkTextParser
 import com.aim.core.design.components.AimLinkedText
 import com.aim.core.navigation.LinkRouter
+import com.aim.core.model.MentionElem
+
+private const val MENTION_TAG = "aim_mention"
 
 /** 排版后超过该行数即视为“刷屏”长消息 */
 private const val LONG_TEXT_LINES = 9
@@ -87,6 +97,81 @@ fun TextMessageContent(
         }
     }
 }
+
+/** 群聊 @ 消息气泡：高亮 @ 片段，点击成员进入资料；同时保留普通链接识别。 */
+@Composable
+fun AtTextMessageContent(
+    text: String,
+    mentions: List<MentionElem>,
+    quotedSender: String = "",
+    quotedText: String = "",
+    onMentionClick: ((MentionElem) -> Unit)? = null,
+    onExpand: (String) -> Unit,
+) {
+    var laidOutLines by remember(text) { mutableIntStateOf(-1) }
+    val collapsed = laidOutLines > LONG_TEXT_LINES
+    val context = LocalContext.current
+    val contentColor = LocalContentColor.current
+    val mentionColor = if (contentColor.isLight()) Color(0xFFFFD54F) else MaterialTheme.colorScheme.primary
+    val validMentions = remember(text, mentions) {
+        mentions.filter { it.start >= 0 && it.length > 0 && it.end <= text.length }
+            .sortedBy { it.start }
+    }
+    val annotated = remember(text, validMentions, mentionColor) {
+        buildAnnotatedString {
+            append(text)
+            LinkTextParser.findLinks(text).forEach { span ->
+                addStyle(SpanStyle(color = contentColor, textDecoration = TextDecoration.Underline), span.start, span.end)
+                addStringAnnotation("aim_link", span.url, span.start, span.end)
+            }
+            validMentions.forEach { m ->
+                addStyle(SpanStyle(color = mentionColor, fontWeight = FontWeight.SemiBold), m.start, m.end)
+                addStringAnnotation(MENTION_TAG, m.userID.ifBlank { if (m.isAll) "all" else "" }, m.start, m.end)
+            }
+        }
+    }
+    Column {
+        if (quotedText.isNotBlank() || quotedSender.isNotBlank()) {
+            Surface(color = contentColor.copy(alpha = 0.08f), shape = androidx.compose.foundation.shape.RoundedCornerShape(6.dp)) {
+                Column(Modifier.padding(horizontal = 8.dp, vertical = 6.dp)) {
+                    if (quotedSender.isNotBlank()) Text(quotedSender, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.SemiBold)
+                    Text(quotedText.ifBlank { "引用内容" }, style = MaterialTheme.typography.bodySmall, maxLines = 3, overflow = TextOverflow.Ellipsis)
+                }
+            }
+            Spacer(Modifier.height(6.dp))
+        }
+        ClickableText(
+            text = annotated,
+            style = MaterialTheme.typography.bodyLarge.copy(color = contentColor),
+            maxLines = if (collapsed) COLLAPSED_LINES else Int.MAX_VALUE,
+            overflow = if (collapsed) TextOverflow.Ellipsis else TextOverflow.Clip,
+            onTextLayout = { result -> if (laidOutLines < 0) laidOutLines = result.lineCount },
+            onClick = { offset ->
+                val mention = annotated.getStringAnnotations(MENTION_TAG, offset, offset).firstOrNull()
+                if (mention != null) {
+                    val m = validMentions.firstOrNull { offset >= it.start && offset < it.end }
+                    if (m != null) onMentionClick?.invoke(m)
+                    return@ClickableText
+                }
+                annotated.getStringAnnotations("aim_link", offset, offset).firstOrNull()?.let {
+                    LinkRouter.open(context, it.item)
+                }
+            },
+        )
+        if (collapsed) {
+            Spacer(Modifier.height(2.dp))
+            Text(
+                text = "更多",
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = FontWeight.Medium,
+                color = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.clickable { onExpand(text) },
+            )
+        }
+    }
+}
+
+private fun Color.isLight(): Boolean = (red * 0.299f + green * 0.587f + blue * 0.114f) > 0.7f
 
 /** 全文页：与微信“全文”一致，整页展示消息内容，支持选中与复制。 */
 @Composable

@@ -13,6 +13,11 @@ import com.aim.core.model.MessageBody
 import com.aim.core.model.MessageContent
 import com.aim.core.model.MessagePage
 import com.aim.core.model.MessageStatus
+import com.aim.core.model.MentionElem
+import com.aim.core.model.MentionTypes
+import com.aim.core.model.StickerAsset
+import com.aim.core.model.StickerPayload
+import org.json.JSONArray
 import com.aim.core.sdk.event.AimErrorSource
 import com.aim.core.sdk.event.AimSdkError
 import com.aim.core.sdk.event.AimSdkEvent
@@ -129,6 +134,7 @@ class MessageRepository @Inject constructor(
 
     private fun ChatMessage.searchableText(): String = when (val body = MessageContent.decode(this)) {
         is MessageBody.Text -> body.text
+        is MessageBody.AtText -> body.text
         is MessageBody.Quote -> body.text
         is MessageBody.Image -> body.name
         is MessageBody.Video -> body.name
@@ -244,6 +250,63 @@ class MessageRepository @Inject constructor(
         )
     }
 
+    /**
+     * Sends a structured group @ message through im.sendMessage(type=atText). Mentions use
+     * UTF-16 start/length and are mirrored to atUserList/atUsersInfo by SDK Core.
+     */
+    suspend fun sendMention(
+        conversationID: String,
+        text: String,
+        mentions: List<MentionElem>,
+        quoted: ChatMessage? = null,
+    ): ChatMessage {
+        if (text.isBlank()) throw AimError(1001, "消息内容不能为空")
+        if (mentions.isEmpty()) throw AimError(1001, "@ 消息缺少提及成员")
+        if (mentions.size > MentionTypes.MAX_COUNT) throw AimError(1001, "单条消息最多@${MentionTypes.MAX_COUNT}位成员")
+        val arr = JSONArray()
+        mentions.sortedBy { it.order }.forEachIndexed { index, m ->
+            arr.put(
+                JSONObject()
+                    .put("type", m.type)
+                    .put("userID", if (m.isAll) "" else m.userID)
+                    .put("displayName", m.displayName)
+                    .put("start", m.start)
+                    .put("length", m.length)
+                    .put("order", index),
+            )
+        }
+        val draft = JSONObject()
+            .put("type", "atText")
+            .put("text", text)
+            .put("mentions", arr)
+        if (quoted != null) draft.put("quoteMessage", quotedDraftMessage(quoted))
+        return sendDraft(conversationID, draft)
+    }
+
+    /**
+     * Sends a structured Sticker through SDK `im.sendMessage(type=sticker)`.
+     * SDK Core wraps the payload into ContentType=110 CustomElem with Extension="sticker";
+     * only stable IDs are carried, never expiring temporary download URLs.
+     */
+    suspend fun sendSticker(conversationID: String, asset: StickerAsset): ChatMessage {
+        if (asset.assetID.isBlank()) throw AimError(1001, "表情资源 ID 为空")
+        val payload = StickerPayload(
+            customType = "sticker",
+            schema = 1,
+            packID = asset.packID,
+            stickerID = asset.stickerID,
+            assetID = asset.assetID,
+            format = asset.format,
+            thumbnail = asset.thumbnail,
+            altText = asset.altText,
+            version = asset.version,
+        )
+        val draft = JSONObject()
+            .put("type", "sticker")
+            .put("sticker", payload.toJson())
+        return sendDraft(conversationID, draft)
+    }
+
     private fun progressCallback(onProgress: ((Int) -> Unit)?): AimSendCallback? {
         if (onProgress == null) return null
         return object : AimSendCallback {
@@ -328,15 +391,33 @@ class MessageRepository @Inject constructor(
         }
     }
 
-    suspend fun sendLocation(conversationID: String, description: String, longitude: Double, latitude: Double): ChatMessage {
+    suspend fun sendLocation(
+        conversationID: String,
+        description: String,
+        longitude: Double,
+        latitude: Double,
+        name: String = "",
+        address: String = "",
+        horizontalAccuracy: Double = 0.0,
+        coordinateSystem: String = "WGS84",
+    ): ChatMessage {
         if (longitude !in -180.0..180.0 || latitude !in -90.0..90.0) {
             throw AimError(1001, "位置坐标超出范围，请检查经纬度")
         }
+        // 坐标系标签只做说明用途；坐标本身始终保留定位原始值（WGS84），不做预转换。
+        val coordinate = coordinateSystem.uppercase().let {
+            if (it == "GCJ02" || it == "BD09") it else "WGS84"
+        }
         val draft = JSONObject()
             .put("type", "location")
-            .put("description", description.trim().ifBlank { "位置" })
+            .put("description", description.trim().ifBlank { name.trim().ifBlank { "位置" } })
             .put("longitude", longitude)
             .put("latitude", latitude)
+            .put("coordinateSystem", coordinate)
+            .put("locationType", "static")
+        if (name.isNotBlank()) draft.put("locationName", name.trim())
+        if (address.isNotBlank()) draft.put("locationAddress", address.trim())
+        if (horizontalAccuracy > 0) draft.put("horizontalAccuracy", horizontalAccuracy)
         return sendDraft(conversationID, draft)
     }
 
@@ -430,6 +511,7 @@ class MessageRepository @Inject constructor(
             .put("senderFaceUrl", msg.senderFaceURL)
         when (body) {
             is MessageBody.Text -> json.put("textElem", JSONObject().put("content", body.text))
+            is MessageBody.AtText -> json.put("content", msg.content)
             is MessageBody.Quote -> json.put("textElem", JSONObject().put("content", body.text))
             else -> Unit
         }

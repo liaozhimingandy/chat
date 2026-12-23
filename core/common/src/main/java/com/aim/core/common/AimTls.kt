@@ -1,11 +1,14 @@
-package com.aim.core.sdk
+package com.aim.core.common
 
 import android.content.Context
+import java.net.HttpURLConnection
+import java.net.URL
 import java.security.KeyStore
 import java.security.SecureRandom
 import java.security.cert.CertificateException
 import java.security.cert.CertificateFactory
 import java.security.cert.X509Certificate
+import javax.net.ssl.HttpsURLConnection
 import javax.net.ssl.SSLContext
 import javax.net.ssl.SSLSocketFactory
 import javax.net.ssl.TrustManagerFactory
@@ -59,6 +62,18 @@ object AimTls {
             }
             return Material(sslContext.socketFactory, tm).also { cached = it }
         }
+    }
+
+    /**
+     * Opens an HttpURLConnection whose HTTPS handshake trusts both system CAs and the bundled
+     * AIM root CA. Plain http URLs are returned unchanged.
+     */
+    fun openConnection(context: Context, url: String): HttpURLConnection {
+        val conn = URL(url).openConnection() as HttpURLConnection
+        if (conn is HttpsURLConnection) {
+            conn.sslSocketFactory = material(context).socketFactory
+        }
+        return conn
     }
 
     /** 同时信任 Android 系统 CA 与内置私有根 CA：任一信任链校验通过即可。 */

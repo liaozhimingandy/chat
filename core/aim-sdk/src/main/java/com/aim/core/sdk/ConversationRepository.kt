@@ -235,6 +235,7 @@ class ConversationRepository @Inject constructor(
                         else latest?.sendTime ?: c.latestMsgSendTime,
                         failed = latest?.status == MessageStatus.FAILED,
                         manualUnread = c.conversationID in manualUnreadIDs,
+                        groupAtType = c.groupAtType,
                     )
                 }.sortedWith(compareByDescending<ConversationItem> { it.isPinned }.thenByDescending { it.previewTime })
                 if (sdk.currentUserID() != uid) return@withLock
@@ -323,6 +324,7 @@ class ConversationRepository @Inject constructor(
                     failed = latest?.status == MessageStatus.FAILED,
                     dissolved = retired,
                     manualUnread = c.conversationID in manualUnreadIDs,
+                    groupAtType = if (retired) 0 else c.groupAtType,
                 )
             }
 
@@ -476,6 +478,12 @@ class ConversationRepository @Inject constructor(
             runCatching { settings.setManualUnreadConversations(sdk.currentUserID(), manualUnreadIDs) }
         }
         sdk.ensureClient().im.markConversationRead(conversationID)
+        // 已读时同步清掉列表上的 @ 提醒，避免服务端刷新前短暂残留；服务端/HasReadSeq 校验仍负责最终状态。
+        _state.value = _state.value.copy(
+            items = _state.value.items.map {
+                if (it.conversationID == conversationID) it.copy(groupAtType = 0) else it
+            },
+        )
         refresh()
     }
 

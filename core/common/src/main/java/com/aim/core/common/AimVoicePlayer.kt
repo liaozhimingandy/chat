@@ -23,7 +23,6 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.IOException
 import java.net.HttpURLConnection
-import java.net.URL
 import java.security.MessageDigest
 
 /**
@@ -407,7 +406,7 @@ object AimVoicePlayer {
         val target = File(dir, "${sha1(url)}.$ext")
         if (target.exists() && target.length() > 0L) return target
         val tmp = File(dir, "${target.name}.tmp")
-        val conn = (URL(url).openConnection() as HttpURLConnection).apply {
+        val conn = (AimTls.openConnection(ctx, url) as HttpURLConnection).apply {
             connectTimeout = 10_000
             readTimeout = 20_000
             instanceFollowRedirects = true

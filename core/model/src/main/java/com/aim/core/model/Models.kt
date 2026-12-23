@@ -11,6 +11,32 @@ data class AimUser(
     val displayName: String get() = nickname.ifBlank { userID }
 }
 
+object MentionTypes {
+    const val USER = "user"
+    const val ALL = "all"
+    const val ALL_NAME = "所有人"
+    const val ALL_TAG = "AtAllTag"
+    const val MAX_COUNT = 10
+    const val SCHEMA_VERSION = 1
+}
+
+/**
+ * Structured @ segment. [start]/[length] use UTF-16 code units, matching Kotlin String indices
+ * and the SDK/Server protocol.
+ */
+data class MentionElem(
+    val type: String,
+    val userID: String = "",
+    val displayName: String = "",
+    val start: Int,
+    val length: Int,
+    val order: Int = 0,
+) {
+    val isAll: Boolean get() = type == MentionTypes.ALL
+    val end: Int get() = start + length
+    val label: String get() = "@" + displayName.ifBlank { if (isAll) MentionTypes.ALL_NAME else userID }
+}
+
 data class AppSession(
     val userID: String,
     val token: String,
@@ -146,7 +172,18 @@ data class ConversationItem(
     val manualUnread: Boolean = false,
     // 系统通知会话（账号登录记录等）：在消息列表按普通会话参与时间排序
     val isSystem: Boolean = false,
-)
+    // 群聊 @ 提醒状态：0 无，1 @我，2 @所有人，3 @我且@所有人，4 群通知
+    val groupAtType: Int = 0,
+) {
+    /** 会话列表 @ 提醒文案；仅真实被 @ 的群聊提醒展示，不伪造通知。 */
+    val mentionLabel: String
+        get() = when (groupAtType) {
+            1, 3 -> "[有人@我]"
+            2 -> "[@所有人]"
+            else -> ""
+        }
+    val hasMentionReminder: Boolean get() = mentionLabel.isNotBlank()
+}
 
 data class Friend(
     val friendUserID: String,
