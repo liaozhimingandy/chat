@@ -226,8 +226,10 @@ class AimSdkManager @Inject constructor(
             logLevel = 3,
             logToStdout = false,
             engine = "remote",
-            // Formal HTTPS/WSS: pass bundled root CA to Go Core via tlsCaPem. Local HTTP/WS test does not load it.
-            tlsCaPem = if (cfg.apiUrl.startsWith("https://", true) || cfg.wsUrl.startsWith("wss://", true)) readBundledCaPem() else null,
+            // 私有 CA 始终注入：媒体预签名地址（file.*）可能是 HTTPS，而 API 仍是内网
+            // 明文 HTTP，只用 https 判断会导致上传分片 PUT 走系统根池、握手失败。
+            // 明文端点不会触发 TLS 握手，注入不会产生副作用。
+            tlsCaPem = readBundledCaPem(),
         )
         val created = AIMClient.create(config)
         val engine = AIMMediaEngine(context.applicationContext)
