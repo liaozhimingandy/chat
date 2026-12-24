@@ -8,8 +8,10 @@ import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.Image as ComposeImage
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -40,6 +42,8 @@ import androidx.compose.material.icons.rounded.PhoneInTalk
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Videocam
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -48,6 +52,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
@@ -89,6 +94,8 @@ import com.aim.core.model.MessageContent
 import com.aim.core.model.MentionElem
 import com.aim.core.model.MessageStatus
 import com.aim.core.navigation.LinkRouter
+import com.aim.feature.chat.media.MediaDiskCache
+import com.aim.feature.chat.media.MediaSaveTask
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.util.LinkedHashMap
@@ -238,7 +245,7 @@ private fun MessageBodyContent(
         is MessageBody.Image -> ImageMessage(messageKey, body, mediaBaseUrl, onImageClick, uploadProgress)
         is MessageBody.Video -> VideoMessage(body, mediaBaseUrl)
         is MessageBody.Voice -> VoiceMessage(messageKey, body, isMine, mediaBaseUrl)
-        is MessageBody.File -> FileMessage(body, onDownloadFile)
+        is MessageBody.File -> FileMessage(body, mediaBaseUrl, onDownloadFile)
         is MessageBody.Location -> LocationMessageCard(body, isMine)
         is MessageBody.Quote -> Column {
             Surface(color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f), shape = AimShapes.xs) {
@@ -312,6 +319,7 @@ private fun MessageBodyContent(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun ImageMessage(
     messageKey: String,
@@ -323,6 +331,8 @@ private fun ImageMessage(
     var retry by remember(messageKey) { mutableIntStateOf(0) }
     var loading by remember(messageKey) { mutableStateOf(true) }
     var failed by remember(messageKey) { mutableStateOf(false) }
+    var menu by remember(messageKey) { mutableStateOf(false) }
+    val context = LocalContext.current
     val localUri = body.localUri.trim()
     val hasLocal = localUri.isNotBlank() && !localUri.startsWith("http")
     val remote = MediaUrl.resolve(body.thumbUrl, mediaBaseUrl).ifBlank { MediaUrl.resolve(body.url, mediaBaseUrl) }
@@ -351,7 +361,11 @@ private fun ImageMessage(
             .size(width = boxWidth, height = boxHeight)
             .clip(AimShapes.sm)
             .background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.06f))
-            .clickable { if (!failed) onImageClick?.invoke(body) },
+            .combinedClickable(
+                onClick = { if (!failed) onImageClick?.invoke(body) },
+                // 长按：保存原图到相册（缩略图不是原图，这里始终按原图地址取字节）
+                onLongClick = { menu = true },
+            ),
         contentAlignment = Alignment.Center,
     ) {
         key(retry) {
@@ -411,8 +425,54 @@ private fun ImageMessage(
                 }
             }
         }
+        // 长按菜单：微信式「保存到手机」。菜单挂在气泡内，位置跟随被长按的图片。
+        DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+            DropdownMenuItem(
+                text = { Text("保存到相册") },
+                leadingIcon = { Icon(Icons.Rounded.Download, contentDescription = null) },
+                onClick = {
+                    menu = false
+                    val source = listOf(
+                        MediaUrl.resolve(body.url, mediaBaseUrl),
+                        MediaUrl.resolve(body.thumbUrl, mediaBaseUrl),
+                        localUri,
+                    ).firstOrNull { it.isNotBlank() }
+                    MediaSaveTask.save(
+                        context = context,
+                        url = source.orEmpty(),
+                        displayName = body.name.ifBlank { "aim_image_${System.currentTimeMillis()}.jpg" },
+                        mime = guessImageMime(body.name, source.orEmpty()),
+                    )
+                },
+            )
+        }
     }
 }
+
+private fun guessMediaMime(name: String, url: String, fallback: String): String {
+    val ext = listOf(name, url.substringBefore('?')).firstNotNullOfOrNull { it.substringAfterLast('.', "") }
+        ?.lowercase()
+        ?.takeIf { it.length in 1..5 }
+    return when (ext) {
+        "jpg", "jpeg" -> "image/jpeg"
+        "png" -> "image/png"
+        "gif" -> "image/gif"
+        "webp" -> "image/webp"
+        "heic" -> "image/heic"
+        "bmp" -> "image/bmp"
+        "mp4" -> "video/mp4"
+        "mov" -> "video/quicktime"
+        "m4v" -> "video/x-m4v"
+        "webm" -> "video/webm"
+        "3gp" -> "video/3gpp"
+        "mkv" -> "video/x-matroska"
+        else -> fallback
+    }
+}
+
+/** 图片消息保存用的 MIME：仍按扩展名猜，猜不到按 JPEG 入库（微信也是这个兜底）。 */
+private fun guessImageMime(name: String, url: String): String =
+    guessMediaMime(name, url, "image/jpeg")
 
 @Composable
 private fun FailedImageBox(width: androidx.compose.ui.unit.Dp, height: androidx.compose.ui.unit.Dp, text: String) {
@@ -462,9 +522,12 @@ internal fun adaptiveMediaSize(
     return w.coerceAtLeast(1f).dp to h.coerceAtLeast(1f).dp
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun VideoMessage(body: MessageBody.Video, mediaBaseUrl: String) {
     var play by remember { mutableStateOf(false) }
+    var menu by remember { mutableStateOf(false) }
+    val context = LocalContext.current
     var natural by remember { mutableStateOf<IntSize?>(null) }
     val density = LocalDensity.current.density
     val thumb = MediaUrl.resolve(body.thumbUrl, mediaBaseUrl)
@@ -486,7 +549,11 @@ private fun VideoMessage(body: MessageBody.Video, mediaBaseUrl: String) {
             .size(width = boxWidth, height = boxHeight)
             .clip(AimShapes.sm)
             .background(Color.Black.copy(alpha = if (hasCover) 0.85f else 0.25f))
-            .clickable(enabled = video.isNotBlank()) { play = true },
+            .combinedClickable(
+                enabled = video.isNotBlank(),
+                onClick = { play = true },
+                onLongClick = { menu = true },
+            ),
         contentAlignment = Alignment.Center,
     ) {
         when {
@@ -534,6 +601,23 @@ private fun VideoMessage(body: MessageBody.Video, mediaBaseUrl: String) {
                     .clip(RoundedCornerShape(4.dp))
                     .background(Color.Black.copy(alpha = 0.45f))
                     .padding(horizontal = 5.dp, vertical = 1.dp),
+            )
+        }
+        DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+            DropdownMenuItem(
+                text = { Text("保存到相册") },
+                leadingIcon = { Icon(Icons.Rounded.Download, contentDescription = null) },
+                onClick = {
+                    menu = false
+                    val source = listOf(MediaUrl.resolve(body.url, mediaBaseUrl), local.orEmpty())
+                        .firstOrNull { it.isNotBlank() }
+                    MediaSaveTask.save(
+                        context = context,
+                        url = source.orEmpty(),
+                        displayName = body.name.ifBlank { "aim_video_${System.currentTimeMillis()}.mp4" },
+                        mime = guessMediaMime(body.name, source.orEmpty(), "video/mp4"),
+                    )
+                },
             )
         }
     }
@@ -622,14 +706,37 @@ private fun VideoPlayerDialog(url: String, onDismiss: () -> Unit) {
     val context = LocalContext.current
     var retry by remember(url) { mutableIntStateOf(0) }
     var failed by remember(url) { mutableStateOf(false) }
-    val player = remember(url, retry) {
-        buildVideoPlayer(context, Uri.parse(url)).apply {
-            setMediaItem(MediaItem.fromUri(url))
-            playWhenReady = true
-            prepare()
+    val isRemote = url.startsWith("http", ignoreCase = true)
+    // 本地缓存优先：第一次看会整段下载落盘（显示百分比），之后无论联网与否都直接播本地文件，
+    // 不再每次打开都从服务器重新拉一遍。
+    var localFile by remember(url, retry) {
+        mutableStateOf(if (isRemote) MediaDiskCache.cached(context, url) else null)
+    }
+    var cacheProgress by remember(url, retry) { mutableIntStateOf(-1) }
+    LaunchedEffect(url, retry) {
+        if (isRemote && localFile == null) {
+            cacheProgress = 0
+            val f = MediaDiskCache.ensure(context, url) { p -> cacheProgress = p }
+            cacheProgress = -1
+            if (f != null) localFile = f else failed = true
+        }
+    }
+    val playableUri = when {
+        localFile != null -> Uri.fromFile(localFile).toString()
+        isRemote -> null
+        else -> url
+    }
+    val player = remember(playableUri, retry) {
+        playableUri?.let { src ->
+            buildVideoPlayer(context, Uri.parse(src)).apply {
+                setMediaItem(MediaItem.fromUri(src))
+                playWhenReady = true
+                prepare()
+            }
         }
     }
     DisposableEffect(player) {
+        if (player == null) return@DisposableEffect onDispose { }
         val listener = object : androidx.media3.common.Player.Listener {
             override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
                 failed = true
@@ -665,30 +772,52 @@ private fun VideoPlayerDialog(url: String, onDismiss: () -> Unit) {
         ),
     ) {
         Box(Modifier.fillMaxSize().background(Color.Black)) {
-            key(retry) {
-                AndroidView(
-                    factory = { ctx ->
-                        PlayerView(ctx).apply {
-                            this.player = player
-                            useController = true
-                            // 微信式：控制条很快就隐，只留播放/进度/时间
-                            controllerShowTimeoutMs = 2500
-                            setShowBuffering(PlayerView.SHOW_BUFFERING_WHEN_PLAYING)
-                            // 等比完整显示：宽高自适应屏幕，视频比例不变形
-                            resizeMode = androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_FIT
-                            listOf(
-                                androidx.media3.ui.R.id.exo_prev,
-                                androidx.media3.ui.R.id.exo_next,
-                                androidx.media3.ui.R.id.exo_rew,
-                                androidx.media3.ui.R.id.exo_ffwd,
-                                androidx.media3.ui.R.id.exo_settings,
-                            ).forEach { id ->
-                                findViewById<android.view.View>(id)?.visibility = android.view.View.GONE
+            if (player != null) {
+                key(retry) {
+                    AndroidView(
+                        factory = { ctx ->
+                            PlayerView(ctx).apply {
+                                this.player = player
+                                useController = true
+                                // 微信式：控制条很快就隐，只留播放/进度/时间
+                                controllerShowTimeoutMs = 2500
+                                setShowBuffering(PlayerView.SHOW_BUFFERING_WHEN_PLAYING)
+                                // 等比完整显示：宽高自适应屏幕，视频比例不变形
+                                resizeMode = androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_FIT
+                                listOf(
+                                    androidx.media3.ui.R.id.exo_prev,
+                                    androidx.media3.ui.R.id.exo_next,
+                                    androidx.media3.ui.R.id.exo_rew,
+                                    androidx.media3.ui.R.id.exo_ffwd,
+                                    androidx.media3.ui.R.id.exo_settings,
+                                ).forEach { id ->
+                                    findViewById<android.view.View>(id)?.visibility = android.view.View.GONE
+                                }
                             }
-                        }
-                    },
-                    modifier = Modifier.fillMaxSize(),
-                )
+                        },
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                }
+            }
+            // 首次查看：先把整段视频落到本地缓存，再播放（进度可见，不再黑屏干等）
+            if (player == null && cacheProgress >= 0 && !failed) {
+                Column(
+                    modifier = Modifier.align(Alignment.Center),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    CircularProgressIndicator(
+                        progress = { cacheProgress.coerceIn(0, 100) / 100f },
+                        modifier = Modifier.size(42.dp),
+                        strokeWidth = 3.dp,
+                        color = Color.White,
+                    )
+                    Spacer(Modifier.height(10.dp))
+                    Text(
+                        "正在缓存到本地 $cacheProgress%",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = Color.White.copy(alpha = 0.85f),
+                    )
+                }
             }
             // 轻量关闭按钮（不遮控制条）
             Box(
@@ -720,7 +849,7 @@ private fun VideoPlayerDialog(url: String, onDismiss: () -> Unit) {
                     Text("视频加载失败", style = MaterialTheme.typography.bodyMedium, color = Color.White)
                     Spacer(Modifier.height(6.dp))
                     Text(
-                        "请检查网络后重试",
+                        if (isRemote) "本地还没有这段视频的缓存，请联网后重试" else "文件可能已被删除",
                         style = MaterialTheme.typography.labelSmall,
                         color = Color.White.copy(alpha = 0.7f),
                     )
@@ -856,19 +985,45 @@ private fun VoiceWaves(color: Color) {
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun FileMessage(body: MessageBody.File, onDownloadFile: (String, String, String) -> Unit) {
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        Box(Modifier.size(40.dp).clip(AimShapes.sm).background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f)), contentAlignment = Alignment.Center) {
-            Icon(Icons.Rounded.Description, contentDescription = null, modifier = Modifier.size(22.dp))
+private fun FileMessage(body: MessageBody.File, mediaBaseUrl: String, onDownloadFile: (String, String, String) -> Unit) {
+    val context = LocalContext.current
+    var menu by remember { mutableStateOf(false) }
+    Box {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.combinedClickable(
+                onClick = { if (body.url.isNotBlank()) onDownloadFile(body.url, body.name, body.mime) },
+                onLongClick = { menu = true },
+            ),
+        ) {
+            Box(Modifier.size(40.dp).clip(AimShapes.sm).background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f)), contentAlignment = Alignment.Center) {
+                Icon(Icons.Rounded.Description, contentDescription = null, modifier = Modifier.size(22.dp))
+            }
+            Spacer(Modifier.width(8.dp))
+            Column(Modifier.weight(1f, fill = false)) {
+                Text(body.name, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = 150.dp))
+                Text("${AimFormat.size(body.size)} · ${body.mime}", style = MaterialTheme.typography.labelSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+            IconButton(onClick = { onDownloadFile(body.url, body.name, body.mime) }, enabled = body.url.isNotBlank()) {
+                Icon(Icons.Rounded.Download, contentDescription = "下载文件")
+            }
         }
-        Spacer(Modifier.width(8.dp))
-        Column(Modifier.weight(1f, fill = false)) {
-            Text(body.name, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = 150.dp))
-            Text("${AimFormat.size(body.size)} · ${body.mime}", style = MaterialTheme.typography.labelSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        }
-        IconButton(onClick = { onDownloadFile(body.url, body.name, body.mime) }, enabled = body.url.isNotBlank()) {
-            Icon(Icons.Rounded.Download, contentDescription = "下载文件")
+        DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+            DropdownMenuItem(
+                text = { Text("保存到本地") },
+                leadingIcon = { Icon(Icons.Rounded.Download, contentDescription = null) },
+                onClick = {
+                    menu = false
+                    MediaSaveTask.save(
+                        context = context,
+                        url = MediaUrl.resolve(body.url, mediaBaseUrl),
+                        displayName = body.name.ifBlank { "aim_file_${System.currentTimeMillis()}" },
+                        mime = body.mime.ifBlank { "application/octet-stream" },
+                    )
+                },
+            )
         }
     }
 }

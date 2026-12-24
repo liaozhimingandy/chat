@@ -59,6 +59,10 @@ class AimApplication : Application(), ImageLoaderFactory {
     /**
      * 全局 Coil 图片加载同样信任 App 内置根证书，保证私有 CA 下的 HTTPS 头像/媒体可正常显示。
      * 同时注册动态图解码器：表情包里的 GIF / 动态 WebP 必须按原始动画播放，而不是只显示第一帧。
+     *
+     * 另外配置了磁盘缓存：聊天里的图片「看过一次就落盘」，断网或重进会话直接命中本地，
+     * 不再每次滑动都回服务器拉一遍。对象存储返回的是预签名 URL（带随机 query），
+     * 服务端不会给可缓存的 Cache-Control，所以要关掉 respectCacheHeaders，否则缓存永远不写。
      */
     override fun newImageLoader(): ImageLoader {
         val material = AimTls.material(this)
@@ -74,6 +78,14 @@ class AimApplication : Application(), ImageLoaderFactory {
                     .sslSocketFactory(material.socketFactory, material.trustManager)
                     .build()
             }
+            // 图片磁盘缓存：300MB，独立目录，和内存缓存一起构成「看过即离线可看」
+            .diskCache {
+                coil.disk.DiskCache.Builder()
+                    .directory(File(filesDir, "media_cache/image"))
+                    .maxSizeBytes(300L * 1024 * 1024)
+                    .build()
+            }
+            .respectCacheHeaders(false)
             .build()
     }
 }
