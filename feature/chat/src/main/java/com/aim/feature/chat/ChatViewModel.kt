@@ -2233,6 +2233,22 @@ fun onMediaPicked(uri: Uri?, name: String = "", kind: String = "image", confirm:
             _state.update { it.copy(error = "文件地址不可用") }
             return
         }
+        // 已经缓存过就直接从本地复制过去，不再走一次网络（断网也能「下载」）
+        val cached = com.aim.feature.chat.media.MediaDiskCache.cached(context, resolved)
+        if (cached != null) {
+            viewModelScope.launch {
+                val where = runCatching {
+                    com.aim.feature.chat.media.MediaSaver.saveFile(context, cached, name, mime)
+                }.getOrNull()
+                _state.update {
+                    it.copy(
+                        notice = if (where != null) "已保存：$name" else null,
+                        error = if (where == null) "保存文件失败" else it.error,
+                    )
+                }
+            }
+            return
+        }
         runCatching { mediaRepo.enqueueSystemDownload(resolved, name, mime) }
             .onSuccess { _state.value = _state.value.copy(notice = "正在下载文件：$name") }
             .onFailure { _state.value = _state.value.copy(error = sdk.mapError(it).message) }
