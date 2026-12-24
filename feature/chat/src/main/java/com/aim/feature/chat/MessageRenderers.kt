@@ -27,6 +27,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.LocationOn
@@ -38,7 +39,6 @@ import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.PhoneInTalk
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Videocam
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -70,6 +70,8 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.media3.common.MediaItem
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.PlayerView
@@ -610,21 +612,140 @@ private fun buildVideoPlayer(context: android.content.Context, uri: Uri): ExoPla
     return builder.build()
 }
 
+/**
+ * 微信式全屏视频播放：整个屏幕黑底，视频等比自适应（FIT 不拉伸、不裁切），
+ * 播放器自带控制条，点屏显隐；左上角关闭，系统返回键同样退出；加载失败给出重试。
+ */
 @Composable
 private fun VideoPlayerDialog(url: String, onDismiss: () -> Unit) {
+    if (url.isBlank()) return
     val context = LocalContext.current
-    val player = remember(url) { buildVideoPlayer(context, Uri.parse(url)).apply { setMediaItem(MediaItem.fromUri(url)); prepare() } }
-    DisposableEffect(player) { onDispose { player.release() } }
-    AlertDialog(
+    var retry by remember(url) { mutableIntStateOf(0) }
+    var failed by remember(url) { mutableStateOf(false) }
+    val player = remember(url, retry) {
+        buildVideoPlayer(context, Uri.parse(url)).apply {
+            setMediaItem(MediaItem.fromUri(url))
+            playWhenReady = true
+            prepare()
+        }
+    }
+    DisposableEffect(player) {
+        val listener = object : androidx.media3.common.Player.Listener {
+            override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
+                failed = true
+            }
+
+            override fun onPlaybackStateChanged(playbackState: Int) {
+                if (playbackState == androidx.media3.common.Player.STATE_READY) failed = false
+            }
+        }
+        player.addListener(listener)
+        onDispose {
+            player.removeListener(listener)
+            player.release()
+        }
+    }
+    // 全屏沉浸：进入隐藏状态栏/导航栏，退出恢复（微信观感）
+    val activity = context.findActivity()
+    DisposableEffect(activity) {
+        val window = activity?.window
+        val bars = window?.let { androidx.core.view.WindowCompat.getInsetsController(it, it.decorView) }
+        bars?.let {
+            it.systemBarsBehavior = androidx.core.view.WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            it.hide(androidx.core.view.WindowInsetsCompat.Type.systemBars())
+        }
+        onDispose { bars?.show(androidx.core.view.WindowInsetsCompat.Type.systemBars()) }
+    }
+    Dialog(
         onDismissRequest = onDismiss,
-        confirmButton = { TextButton(onClick = onDismiss) { Text("关闭") } },
-        text = {
-            AndroidView(
-                factory = { ctx -> PlayerView(ctx).apply { this.player = player; useController = true } },
-                modifier = Modifier.fillMaxWidth().height(220.dp).clip(AimShapes.sm),
-            )
-        },
-    )
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            decorFitsSystemWindows = false,
+            dismissOnClickOutside = false,
+        ),
+    ) {
+        Box(Modifier.fillMaxSize().background(Color.Black)) {
+            key(retry) {
+                AndroidView(
+                    factory = { ctx ->
+                        PlayerView(ctx).apply {
+                            this.player = player
+                            useController = true
+                            // 微信式：控制条很快就隐，只留播放/进度/时间
+                            controllerShowTimeoutMs = 2500
+                            setShowBuffering(PlayerView.SHOW_BUFFERING_WHEN_PLAYING)
+                            // 等比完整显示：宽高自适应屏幕，视频比例不变形
+                            resizeMode = androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_FIT
+                            listOf(
+                                androidx.media3.ui.R.id.exo_prev,
+                                androidx.media3.ui.R.id.exo_next,
+                                androidx.media3.ui.R.id.exo_rew,
+                                androidx.media3.ui.R.id.exo_ffwd,
+                                androidx.media3.ui.R.id.exo_settings,
+                            ).forEach { id ->
+                                findViewById<android.view.View>(id)?.visibility = android.view.View.GONE
+                            }
+                        }
+                    },
+                    modifier = Modifier.fillMaxSize(),
+                )
+            }
+            // 轻量关闭按钮（不遮控制条）
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .padding(top = 12.dp, start = 12.dp)
+                    .size(36.dp)
+                    .clip(CircleShape)
+                    .background(Color.Black.copy(alpha = 0.35f))
+                    .clickable(onClick = onDismiss),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    Icons.Rounded.Close,
+                    contentDescription = "关闭视频",
+                    tint = Color.White,
+                    modifier = Modifier.size(20.dp),
+                )
+            }
+            if (failed) {
+                Column(
+                    modifier = Modifier
+                        .align(Alignment.Center)
+                        .clip(AimShapes.sm)
+                        .background(Color.Black.copy(alpha = 0.55f))
+                        .padding(horizontal = 20.dp, vertical = 16.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    Text("视频加载失败", style = MaterialTheme.typography.bodyMedium, color = Color.White)
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        "请检查网络后重试",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = Color.White.copy(alpha = 0.7f),
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    TextButton(onClick = {
+                        failed = false
+                        retry += 1
+                    }) {
+                        Icon(Icons.Rounded.Refresh, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("重试", color = Color.White)
+                    }
+                }
+            }
+        }
+    }
+}
+
+private fun android.content.Context.findActivity(): android.app.Activity? {
+    var ctx: android.content.Context? = this
+    while (ctx is android.content.ContextWrapper) {
+        if (ctx is android.app.Activity) return ctx
+        ctx = ctx.baseContext
+    }
+    return null
 }
 
 @Composable
