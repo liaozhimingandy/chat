@@ -111,6 +111,9 @@ class AimSdkManager @Inject constructor(
         }
     }
 
+    /** 当前实际生效的 HTTP API 地址；排障时用于在错误提示里显示，避免只看到“超时”不知道打向哪台服务器。 */
+    fun currentApiUrl(): String = clientConfig?.apiUrl.orEmpty()
+
     fun addConnectionListener(listener: AimConnectionListener) = eventAdapter.addConnectionListener(listener)
     fun removeConnectionListener(listener: AimConnectionListener) = eventAdapter.removeConnectionListener(listener)
     fun addMessageListener(listener: AimMessageListener) = eventAdapter.addMessageListener(listener)

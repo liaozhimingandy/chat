@@ -1125,7 +1125,13 @@ class CallRepository @Inject constructor(
 
     fun describeError(e: Throwable): String {
         val mapped = sdk.mapError(e)
-        return mapped.message.takeIf { it.isNotBlank() } ?: "通话操作失败，请稍后重试"
+        val message = mapped.message.takeIf { it.isNotBlank() } ?: "通话操作失败，请稍后重试"
+        // 连接类失败时把当前服务地址一并显示：现场反馈“提示超时”但看不出请求打到哪台服务器，
+        // 旧的内网地址（历史包遗留的 http://192.168.x.x:1000x）因此很难被发现。
+        val looksLikeConnectivity = message.contains("超时") || message.contains("网络") ||
+            message.contains("连接") || message.contains("服务端")
+        val api = sdk.currentApiUrl()
+        return if (looksLikeConnectivity && api.isNotBlank()) "$message（服务地址：$api）" else message
     }
 
     fun setError(message: String?) {

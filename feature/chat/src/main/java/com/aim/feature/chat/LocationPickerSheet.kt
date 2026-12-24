@@ -22,7 +22,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
@@ -43,7 +42,6 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -79,8 +77,6 @@ fun LocationPickerSheet(
     val scope = rememberCoroutineScope()
     var state by remember { mutableStateOf<LocationUiState>(LocationUiState.Idle) }
     var everRequested by remember { mutableStateOf(false) }
-    var showMapChooser by remember { mutableStateOf(false) }
-    var fixToPreview by remember { mutableStateOf<LocationFix?>(null) }
 
     fun locateNow() {
         scope.launch {
@@ -161,10 +157,6 @@ fun LocationPickerSheet(
                         is LocationUiState.Ready -> ReadyBlock(
                             fix = s.fix,
                             onRelocate = { locateNow() },
-                            onPreviewMap = { fix ->
-                                fixToPreview = fix
-                                showMapChooser = true
-                            },
                             onSend = onSend,
                         )
 
@@ -221,18 +213,6 @@ fun LocationPickerSheet(
         }
     }
 
-    val ready = state as? LocationUiState.Ready
-    val previewTarget = fixToPreview ?: ready?.fix
-    if (showMapChooser && previewTarget != null) {
-        LocationMapChooserDialog(
-            latitude = previewTarget.latitude,
-            longitude = previewTarget.longitude,
-            title = previewTarget.displayDescription,
-            address = previewTarget.address,
-            onDismiss = { showMapChooser = false },
-        )
-    }
-
     DisposableEffect(Unit) { onDispose { } }
 }
 
@@ -253,7 +233,6 @@ private fun LocatingBlock() {
 private fun ReadyBlock(
     fix: LocationFix,
     onRelocate: () -> Unit,
-    onPreviewMap: (LocationFix) -> Unit,
     onSend: (LocationFix) -> Unit,
 ) {
     val context = LocalContext.current
@@ -412,71 +391,6 @@ private fun ReadyBlock(
             Button(onClick = { onSend(target) }, modifier = Modifier.weight(1f)) {
                 Text(if (picked != null) "发送该位置" else "发送当前位置")
             }
-        }
-        TextButton(onClick = { onPreviewMap(target) }) {
-            Icon(Icons.Rounded.Map, contentDescription = null, modifier = Modifier.size(16.dp))
-            Spacer(Modifier.width(6.dp))
-            Text("用地图 App 预览")
-        }
-    }
-}
-
-/** 轻量位置预览：不使用任何地图瓦片或收费地图服务，只示意定位点在中心。 */
-@Composable
-fun LocationPreviewCard(fix: LocationFix, modifier: Modifier = Modifier) {
-    Surface(
-        modifier = modifier.fillMaxWidth(),
-        shape = AimShapes.md,
-        color = MaterialTheme.colorScheme.surfaceVariant,
-    ) {
-        Column(Modifier.padding(14.dp)) {
-            Box(
-                Modifier.fillMaxWidth().height(96.dp).clip(AimShapes.sm)
-                    .background(MaterialTheme.colorScheme.surface),
-                contentAlignment = Alignment.Center,
-            ) {
-                Box(contentAlignment = Alignment.Center) {
-                    Box(
-                        Modifier.size(if (fix.coarse) 54.dp else 34.dp)
-                            .clip(CircleShape)
-                            .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.18f)),
-                    )
-                    Icon(
-                        Icons.Rounded.LocationOn, contentDescription = "位置标记",
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(24.dp),
-                    )
-                }
-                Text(
-                    "定位示意（非地图瓦片）",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.align(Alignment.BottomEnd).padding(6.dp),
-                )
-            }
-            Spacer(Modifier.height(10.dp))
-            Text(
-                fix.displayDescription,
-                style = MaterialTheme.typography.titleSmall,
-                fontWeight = FontWeight.SemiBold,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-            )
-            if (fix.address.isNotBlank() && fix.address != fix.displayDescription) {
-                Text(
-                    fix.address,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-            Spacer(Modifier.height(4.dp))
-            Text(
-                "${fix.coordinatesText} · ${fix.accruacyLabel} · WGS84",
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
         }
     }
 }

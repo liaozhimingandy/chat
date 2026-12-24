@@ -35,6 +35,10 @@ class AppViewModel @Inject constructor(
     private val updateRepository: UpdateRepository,
 ) : ViewModel() {
     init {
+        // 必须在 SDK 建客户端之前把地址收敛掉：正式包没有端内改地址的入口，
+        // 一旦持久化过内网地址（历史包遗留的 http://192.168.x.x:1000x），
+        // 升级后依旧会打那台服务器，表现为“通话超时/发消息失败”。
+        viewModelScope.launch { normalizeEndpoints() }
         viewModelScope.launch {
             settings.serverConfig.collect { AimRuntimeConfig.mediaBaseUrl = it.apiUrl }
         }
@@ -57,6 +61,29 @@ class AppViewModel @Inject constructor(
     val totalUnread: StateFlow<Int> = conversations.state.map { it.totalUnread }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 0)
 
     fun logoutCurrentSession() { viewModelScope.launch { runCatching { auth.logout() } } }
+
+    /**
+     * 正式包只允许连接官方域名，测试包（AIM_ALLOW_ENDPOINT_EDIT=true）保留自定义地址用于联调。
+     *
+     * 只做一次收敛并写回本地：之后用户在测试包里手动填的地址不会被反复覆盖。
+     */
+    private suspend fun normalizeEndpoints() {
+        if (BuildConfig.AIM_ALLOW_ENDPOINT_EDIT) return
+        val current = settings.serverConfigOnce()
+        val fixed = current.copy(
+            apiUrl = officialOr(current.apiUrl, SettingsStore.DEFAULT_API),
+            wsUrl = officialOr(current.wsUrl, SettingsStore.DEFAULT_WS),
+            brokerUrl = officialOr(current.brokerUrl, SettingsStore.DEFAULT_BROKER),
+        )
+        if (fixed != current) settings.updateServerConfig(fixed)
+    }
+
+    /** 官方域名（*.alsoapp.com）原样保留，其余（内网 IP、localhost、旧域名）一律回落到默认地址。 */
+    private fun officialOr(value: String, fallback: String): String {
+        val host = runCatching { java.net.URI(value.trim()).host }.getOrNull()?.lowercase().orEmpty()
+        val official = host == "alsoapp.com" || host.endsWith(".alsoapp.com")
+        return if (official) value.trim().trimEnd('/') else fallback
+    }
 
     private val _sdkCoreVersion = kotlinx.coroutines.flow.MutableStateFlow(com.aim.core.sdk.AimSdkManager.FALLBACK_SDK_CORE_VERSION)
     /** SDK Core 版本号（关于页展示）：先显示 AAR 内置常量，打开关于页时再向 native 查询真实运行版本 */
