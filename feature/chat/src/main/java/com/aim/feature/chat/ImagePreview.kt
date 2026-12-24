@@ -55,6 +55,7 @@ import androidx.compose.ui.window.DialogProperties
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import com.aim.core.common.MediaUrl
+import com.aim.feature.chat.media.MediaSaveTask
 import com.aim.core.model.MessageBody
 
 /**
@@ -71,6 +72,7 @@ fun ImagePreviewDialog(
     onFavoriteSticker: (() -> Unit)? = null,
 ) {
     val local = body.localUri.trim()
+    val context = LocalContext.current
     val previewUrl = MediaUrl.resolve(body.thumbUrl, mediaBaseUrl).ifBlank { MediaUrl.resolve(body.url, mediaBaseUrl) }
     val originalUrl = MediaUrl.resolve(body.url, mediaBaseUrl).ifBlank { previewUrl }
     val localPreview = local.isNotBlank() && !local.startsWith("http")
@@ -117,8 +119,19 @@ fun ImagePreviewDialog(
                                 offset = if (newScale <= 1f) Offset.Zero else clampOffset(offset + pan, newScale)
                             }
                         }
-                        .pointerInput(Unit) {
+                        .pointerInput(model) {
                             detectTapGestures(
+                                // 长按：把当前这张图（原图模式下就是原图）保存到相册
+                                onLongPress = {
+                                    MediaSaveTask.save(
+                                        context = context,
+                                        url = model,
+                                        displayName = body.name.ifBlank {
+                                            "aim_image_${System.currentTimeMillis()}.jpg"
+                                        },
+                                        mime = imageMimeOf(body.name, model),
+                                    )
+                                },
                                 onTap = {
                                     // Tap outside a zoomed image closes the viewer; when zoomed, the
                                     // user can pan/double-tap to reset instead.
@@ -248,5 +261,19 @@ private fun PreviewAction(
         Icon(icon, contentDescription = label, tint = Color.White, modifier = Modifier.size(22.dp))
         Spacer(Modifier.height(4.dp))
         Text(label, color = Color.White, style = MaterialTheme.typography.labelMedium)
+    }
+}
+/** 按文件名/地址扩展名推断图片 MIME，猜不到按 JPEG（与图片消息保存保持一致）。 */
+private fun imageMimeOf(name: String, url: String): String {
+    val ext = listOf(name, url.substringBefore('?')).firstNotNullOfOrNull { it.substringAfterLast('.', "") }
+        ?.lowercase()
+        ?.takeIf { it.length in 1..5 }
+    return when (ext) {
+        "png" -> "image/png"
+        "gif" -> "image/gif"
+        "webp" -> "image/webp"
+        "heic" -> "image/heic"
+        "bmp" -> "image/bmp"
+        else -> "image/jpeg"
     }
 }
