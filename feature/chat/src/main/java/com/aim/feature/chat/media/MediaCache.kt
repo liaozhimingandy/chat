@@ -216,6 +216,8 @@ object MediaSaver {
         mime: String,
     ): String? = withContext(Dispatchers.IO) {
         val safeName = displayName.ifBlank { file.name }
+            .replace(Regex("[\\\\/:*?\"<>|]"), "_")
+            .take(120)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             saveViaMediaStore(context, file, safeName, mime)
         } else {
