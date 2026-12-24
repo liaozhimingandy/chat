@@ -452,7 +452,7 @@ class ChatViewModel @Inject constructor(
                 .getOrElse { e ->
                     if (dissolved) com.aim.core.model.MessagePage(emptyList(), true) else throw e
                 }
-            val messages = page.messages
+            val messages = page.messages.dropStaleLocalRows()
             oldestLoadedCursor = page.nextCursor
             val divider = if (initialUnread > 0) (messages.size - initialUnread).coerceAtLeast(0) else -1
             val jumpKey = if (isGroup && initialGroupAtType in 1..3) {
@@ -526,6 +526,7 @@ class ChatViewModel @Inject constructor(
         val merged = (current.messages + restored)
             .associateBy { it.clientMsgID.ifBlank { it.serverMsgID } }.values
             .sortedBy { it.sendTime }
+            .dropStaleLocalRows()
         _state.update {
             it.copy(
                 messages = merged.toList(),
@@ -676,7 +677,7 @@ class ChatViewModel @Inject constructor(
                     .associateBy { it.clientMsgID.ifBlank { it.serverMsgID } }.values
                     .sortedBy { it.sendTime }
                 _state.value = _state.value.copy(
-                    messages = mergedList.toList(), unreadDividerIndex = -1, sendErrors = sendErrors,
+                    messages = mergedList.dropStaleLocalRows(), unreadDividerIndex = -1, sendErrors = sendErrors,
                     retryableIDs = _state.value.retryableIDs - localId,
                 )
                 return
@@ -686,9 +687,22 @@ class ChatViewModel @Inject constructor(
         val merged = (messages + enriched)
             .associateBy { it.clientMsgID.ifBlank { it.serverMsgID } }.values
             .sortedBy { it.sendTime }
+            .dropStaleLocalRows()
         _state.value = _state.value.copy(
-            messages = merged.toList(), unreadDividerIndex = -1, sendErrors = sendErrors,
+            messages = merged, unreadDividerIndex = -1, sendErrors = sendErrors,
         )
+    }
+
+    /**
+     * 原生 SDK 发送失败时会把本地失败行写进本地库（clientMsgID 由 SDK 生成），重发成功时 SDK 又会生成
+     * 新的一条消息，旧的失败行不会被删除 —— 刷新/撤回后它就会「复活」成一条失败消息。
+     * 真正可重试的失败消息始终来自内存乐观消息或发件箱恢复（clientMsgID 以 [LOCAL_PREFIX] 开头），
+     * 因此本地库里非 local_ 的「发送中/失败」行一律是陈旧残留，展示时直接剔除。
+     */
+    private fun List<ChatMessage>.dropStaleLocalRows(): List<ChatMessage> = filterNot { msg ->
+        msg.sendID == me &&
+            msg.status != MessageStatus.SENT &&
+            !msg.clientMsgID.startsWith(LOCAL_PREFIX)
     }
 
     private suspend fun refreshLatest() {
@@ -708,7 +722,7 @@ class ChatViewModel @Inject constructor(
                     if (key !in serverKeys) add(old)
                 }
             }.associateBy { it.clientMsgID.ifBlank { it.serverMsgID } }.values.sortedBy { it.sendTime }
-            _state.value = _state.value.copy(messages = merged.toList(), error = null)
+            _state.value = _state.value.copy(messages = merged.dropStaleLocalRows(), error = null)
         }
     }
 
@@ -949,7 +963,7 @@ class ChatViewModel @Inject constructor(
                         .associateBy { it.clientMsgID.ifBlank { it.serverMsgID } }.values
                         .sortedBy { it.sendTime }
                     if (page.nextCursor.isNotBlank()) oldestLoadedCursor = page.nextCursor
-                    _state.value = _state.value.copy(messages = merged.toList(), isEnd = page.isEnd, loadingMore = false)
+                    _state.value = _state.value.copy(messages = merged.dropStaleLocalRows(), isEnd = page.isEnd, loadingMore = false)
                 }
                 .onFailure {
                     _state.value = _state.value.copy(loadingMore = false, error = sdk.mapError(it).message)
@@ -1534,9 +1548,15 @@ class ChatViewModel @Inject constructor(
     fun retrySend(localId: String) {
         val uid = me
         if (uid.isBlank()) return
-        val payload = pendingPayloads[localId] ?: return
         val msg = _state.value.messages.firstOrNull { it.clientMsgID == localId } ?: return
         if (msg.status != MessageStatus.FAILED) return
+        // 进程重启后内存里的 payload 可能已丢失，此时按消息体重建，避免「点了没反应」
+        val payload = pendingPayloads[localId] ?: retryPayloadOf(msg)
+        if (payload == null) {
+            showNotice("这条消息的本地文件已失效，请重新发送")
+            return
+        }
+        pendingPayloads[localId] = payload
         updateLocalMessage(localId) { it.copy(status = MessageStatus.SENDING) }
         _state.update {
             it.copy(
@@ -1552,6 +1572,45 @@ class ChatViewModel @Inject constructor(
             optimisticContent = pendingContents[localId] ?: msg.content,
             sendTime = msg.sendTime,
         )
+    }
+
+    /**
+     * 应用重启后 pendingPayloads 只在发件箱条目仍然存在时才会被重建。
+     * 兜底：直接按消息体还原可重发的 payload；本地文件类消息若原文件已失效则返回 null。
+     */
+    private fun retryPayloadOf(msg: ChatMessage): OutgoingPayload? = when (val body = msg.body) {
+        is MessageBody.Text -> OutgoingPayload.Text(body.text)
+        is MessageBody.AtText -> OutgoingPayload.AtText(body.text, body.mentions)
+        is MessageBody.Location -> OutgoingPayload.Location(
+            description = body.description,
+            longitude = body.longitude,
+            latitude = body.latitude,
+            name = body.name,
+            address = body.address,
+            horizontalAccuracy = body.horizontalAccuracy,
+            coordinateSystem = body.coordinateSystem,
+        )
+        is MessageBody.Card -> OutgoingPayload.Card(body.userID, body.nickname, body.faceURL)
+        is MessageBody.Sticker -> body.assetID.takeIf { it.isNotBlank() }?.let { assetID ->
+            OutgoingPayload.Sticker(
+                StickerAsset(
+                    assetID = assetID,
+                    packID = body.packID,
+                    stickerID = body.stickerID,
+                    altText = body.altText,
+                    format = body.format,
+                    thumbnail = body.thumbnail,
+                    version = body.version,
+                ),
+            )
+        }
+        is MessageBody.Image -> body.localUri.takeIf { it.isNotBlank() }
+            ?.let { OutgoingPayload.Image(Uri.parse(it), body.name) }
+        is MessageBody.Video -> body.localUri.takeIf { it.isNotBlank() }
+            ?.let { OutgoingPayload.Video(Uri.parse(it), body.name) }
+        is MessageBody.Voice -> body.localPath.takeIf { it.isNotBlank() }
+            ?.let { path -> File(path).takeIf { it.exists() }?.let { OutgoingPayload.Voice(it, body.duration.toLong()) } }
+        else -> null
     }
 
     private fun buildOptimisticMessage(localId: String, payload: OutgoingPayload): ChatMessage {

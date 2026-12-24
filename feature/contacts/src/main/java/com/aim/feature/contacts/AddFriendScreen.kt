@@ -35,7 +35,7 @@ import com.aim.core.design.components.AimTopBar
 /**
  * 「添加朋友」独立页面（对齐微信：通讯录 → 右上角 + → 添加朋友）。
  *
- * 流程：输入对方 AIM ID → 查询公开资料 → 直接进入对方资料页；
+ * 流程：输入对方用户名（user_name）或用户 ID → 查询公开资料 → 直接进入对方资料页；
  * 对方不是好友时，资料页底部会出现「添加到通讯录」（即发起好友申请）按钮。
  */
 @Composable
@@ -62,15 +62,15 @@ fun AddFriendScreen(
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Spacer(Modifier.height(4.dp))
-            AimSectionCard(title = "按 AIM ID 查找") {
+            AimSectionCard(title = "按用户名查找") {
                 AimTextField(
                     value = input,
                     onValueChange = {
                         input = it
                         viewModel.clearLookupError()
                     },
-                    label = "对方 AIM ID",
-                    placeholder = "例如 u_demo_20261217",
+                    label = "对方用户名或用户 ID",
+                    placeholder = "例如 zhangsan（用户名）",
                 )
                 Spacer(Modifier.height(12.dp))
                 AimPrimaryButton(
@@ -104,7 +104,7 @@ fun AddFriendScreen(
                 )
             }
             Text(
-                "搜索到对方后，会先展示公开的头像与昵称；如果还不是好友，可以在资料页发起好友申请。",
+                "用户名精确匹配（不区分大小写）。搜索到对方后会先展示公开的头像、昵称与用户名；如果还不是好友，可以在资料页发起好友申请。",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )

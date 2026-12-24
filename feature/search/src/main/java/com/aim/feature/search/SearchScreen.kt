@@ -76,7 +76,7 @@ fun SearchScreen(
                             Column(Modifier.weight(1f)) {
                                 Text(f.displayName, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
                                 Text(
-                                    "AIM ID：${f.friendUserID}" + (if (f.tags.isNotEmpty()) " · " + f.tags.joinToString(" ") { "#$it" } else ""),
+                                    "用户 ID：${f.friendUserID}" + (if (f.tags.isNotEmpty()) " · " + f.tags.joinToString(" ") { "#$it" } else ""),
                                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis,
                                 )
                             }

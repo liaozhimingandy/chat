@@ -21,13 +21,18 @@ data class ContactProfile(
     val groupName: String,
     val avatarUrl: String,
     val avatarName: String,
+    /** 对方公开用户名（user_name）；空串表示对方未设置。 */
+    val userName: String = "",
 ) {
-    /** 头部副信息：好友回显原昵称（有备注时）或身份；非好友只标身份。 */
+    /** 头部副信息：用户名（公开）排最前，其后是身份或昵称回显。 */
     val subtitles: List<String>
-        get() = when {
-            !isFriend -> listOf(IDENTITY_STRANGER)
-            remark.isNotBlank() && nickname.isNotBlank() -> listOf("昵称：$nickname")
-            else -> listOf(IDENTITY_FRIEND)
+        get() = buildList {
+            if (userName.isNotBlank()) add("@$userName")
+            when {
+                !isFriend -> add(IDENTITY_STRANGER)
+                remark.isNotBlank() && nickname.isNotBlank() -> add("昵称：$nickname")
+                else -> add(IDENTITY_FRIEND)
+            }
         }
 
     val identityLabel: String get() = if (isFriend) IDENTITY_FRIEND else IDENTITY_STRANGER
@@ -74,6 +79,7 @@ data class ContactProfile(
                 groupName = friend?.groupName.orEmpty(),
                 avatarUrl = user?.faceURL?.ifBlank { friend?.faceURL.orEmpty() }.orEmpty(),
                 avatarName = displayName,
+                userName = user?.userName.orEmpty(),
             )
         }
     }

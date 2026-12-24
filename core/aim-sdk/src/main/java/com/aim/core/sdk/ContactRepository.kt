@@ -28,6 +28,12 @@ import org.json.JSONObject
 import javax.inject.Inject
 import javax.inject.Singleton
 
+/**
+ * 用户名（user_name）规则的服务端镜像，仅用于「输入看起来像不像用户名」的路由判断，
+ * 不作为唯一性或合法性判定依据（那是服务端 + 数据库唯一约束的职责）。
+ */
+private val USERNAME_REGEX = Regex("^[A-Za-z][A-Za-z0-9_]{2,31}$")
+
 data class ContactsState(
     val loading: Boolean = false,
     val error: String? = null,
@@ -120,18 +126,36 @@ class ContactRepository @Inject constructor(
     }
 
     /**
-     * 按 AIM ID 预查询对方公开资料（昵称、头像），用于添加好友前先给用户看一眼。
-     * 只读公开字段，不涉及备注/标签等好友私有数据。
+     * 按用户名（user_name）或用户 ID 预查询对方公开资料（昵称、头像、用户名），
+     * 用于添加好友前先给用户看一眼。只读公开字段，不涉及备注/标签等好友私有数据。
+     *
+     * 判定顺序：符合用户名规则（首字符字母、3~32 位字母数字下划线）的输入先走用户名精确搜索，
+     * 未命中再按用户 ID 兜底；其余输入直接按用户 ID 查。
      */
-    suspend fun lookupUser(userID: String): Result<AimUser> = runCatching {
+    suspend fun lookupUser(identifier: String): Result<AimUser> = runCatching {
         val uid = sdk.currentUserID()
-        val target = userID.trim()
-        if (target.isBlank()) throw com.aim.core.common.AimError(1001, "请输入对方 AIM ID")
+        val target = identifier.trim()
+        if (target.isBlank()) throw com.aim.core.common.AimError(1001, "请输入对方用户名或用户 ID")
         if (target == uid) throw com.aim.core.common.AimError(1001, "不能添加自己为好友")
-        val info = runCatching { sdk.ensureClient().user.usersInfo(listOf(target)) }.getOrNull()
+        val client = sdk.ensureClient()
+        val looksLikeUserName = USERNAME_REGEX.matches(target) && !target.contains('-')
+        if (looksLikeUserName) {
+            val byName = runCatching { client.user.findByUserName(target) }.getOrNull()
+            if (byName != null) {
+                if (byName.userID == uid) throw com.aim.core.common.AimError(1001, "不能添加自己为好友")
+                return@runCatching AimUser(
+                    userID = byName.userID,
+                    nickname = byName.nickname,
+                    faceURL = byName.faceURL,
+                    createTime = 0L,
+                    userName = byName.userName,
+                )
+            }
+        }
+        val info = runCatching { client.user.usersInfo(listOf(target)) }.getOrNull()
             ?.firstOrNull { it.userID == target }
-            ?: throw com.aim.core.common.AimError(1002, "没有找到 AIM ID 为「$target」的用户")
-        AimUser(userID = info.userID, nickname = info.nickname, faceURL = info.faceURL, createTime = 0L)
+            ?: throw com.aim.core.common.AimError(1002, "没有找到用户名为「$target」的用户")
+        AimUser(userID = info.userID, nickname = info.nickname, faceURL = info.faceURL, createTime = 0L, userName = info.userName)
     }
 
     suspend fun addFriend(toUserID: String, reqMsg: String): Result<Unit> = runCatching {

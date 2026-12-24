@@ -29,6 +29,42 @@
     <uses-feature android:name="android.hardware.location.gps" android:required="false" />
     <uses-feature android:name="android.hardware.location.network" android:required="false" />
 
+    <!--
+      Android 11+（targetSdk 30+）的包可见性：位置消息要判断本机装了哪些地图 App，
+      没声明 <queries> 时 PackageManager.getPackageInfo / queryIntentActivities
+      查不到这些应用，点击位置就只会剩「系统地图」，装了百度地图也识别不到。
+    -->
+    <queries>
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <data android:scheme="geo" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <data android:scheme="baidumap" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <data android:scheme="androidamap" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <data android:scheme="iosamap" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <data android:scheme="qqmap" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <data android:scheme="https" />
+        </intent>
+        <package android:name="com.baidu.BaiduMap" />
+        <package android:name="com.autonavi.minimap" />
+        <package android:name="com.tencent.map" />
+        <package android:name="com.google.android.apps.maps" />
+    </queries>
+
     <application
         android:name=".AimApplication"
         android:allowBackup="false"

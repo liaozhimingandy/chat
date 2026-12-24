@@ -9,6 +9,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
@@ -28,7 +29,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.ChatBubble
 import androidx.compose.material.icons.rounded.Explore
 import androidx.compose.material.icons.rounded.People
 import androidx.compose.material.icons.rounded.Person
@@ -735,13 +735,21 @@ private fun AimBottomBar(
     Surface(
         modifier = modifier.fillMaxWidth(),
         color = MaterialTheme.colorScheme.surface,
-        shadowElevation = 8.dp,
+        shadowElevation = 0.dp,
     ) {
+        Column {
+        // 底栏与内容之间一条细分割线，靠灰底形成层次，不再用阴影
+        Box(
+            Modifier
+                .fillMaxWidth()
+                .height(0.7.dp)
+                .background(MaterialTheme.colorScheme.outlineVariant),
+        )
         Row(
             Modifier
                 .fillMaxWidth()
                 .navigationBarsPadding()
-                // 底栏给足高度：图标 + 角标 + 文字的完整高度，避免未读角标被顶边裁掉
+                // 底栏给足高度：图标 + 角标 + 文字的完整高度，点击区域 ≥56dp
                 .height(58.dp),
         ) {
             MainTab.entries.forEach { item ->
@@ -788,14 +796,15 @@ private fun AimBottomBar(
                             tabIcon(item),
                             contentDescription = item.label,
                             tint = tint,
-                            modifier = Modifier.size(23.dp),
+                            modifier = Modifier.size(24.dp),
                         )
-                        // 图标与文字贴近（微信约 2dp），别拉太开
-                        Spacer(Modifier.height(1.dp))
+                        // 图标与文字间距 4dp（设计规范）
+                        Spacer(Modifier.height(4.dp))
                         Text(
                             item.label,
                             color = tint,
-                            fontSize = 10.5.sp,
+                            fontSize = 12.sp,
+                            lineHeight = 14.sp,
                             fontWeight = if (isSelected) FontWeight.Medium else FontWeight.Normal,
                             maxLines = 1,
                         )
@@ -812,11 +821,13 @@ private fun AimBottomBar(
                 }
             }
         }
+        }
     }
 }
 
 private fun tabIcon(tab: MainTab): androidx.compose.ui.graphics.vector.ImageVector = when (tab) {
-    MainTab.CHATS -> Icons.Rounded.ChatBubble
+    // 消息 tab 用设计提供的 SVG（内置 ImageVector），tint 跟随选中/未选中颜色
+    MainTab.CHATS -> com.aim.core.design.icons.AimTabIcons.Message
     MainTab.CONTACTS -> Icons.Rounded.People
     MainTab.DISCOVERY -> Icons.Rounded.Explore
     MainTab.PROFILE -> Icons.Rounded.Person

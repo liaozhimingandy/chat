@@ -379,7 +379,7 @@ fun GroupDetailScreen(
             title = { Text("邀请成员") },
             text = {
                 Column {
-                    AimTextField(inviteQuery, { inviteQuery = it }, label = "搜索好友", placeholder = "昵称或 AIM ID")
+                    AimTextField(inviteQuery, { inviteQuery = it }, label = "搜索好友", placeholder = "昵称、用户名或用户 ID")
                     Spacer(Modifier.height(8.dp))
                     when {
                         s.friends.isEmpty() -> Text(

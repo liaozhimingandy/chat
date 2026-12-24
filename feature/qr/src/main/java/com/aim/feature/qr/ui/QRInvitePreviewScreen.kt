@@ -135,7 +135,7 @@ private fun FriendInvitePreview(
                 )
                 Spacer(Modifier.height(6.dp))
                 Text(
-                    text = "AIM ID：${user.userID}",
+                    text = "用户 ID：${user.userID}",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )

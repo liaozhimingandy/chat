@@ -4,6 +4,8 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
@@ -38,6 +40,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
@@ -52,14 +55,21 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.withTimeoutOrNull
 import coil.compose.AsyncImage
 import com.aim.core.design.theme.AimColor
 import com.aim.core.design.theme.AimShapes
@@ -344,8 +354,8 @@ fun AimSearchField(
         leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant) },
         shape = AimShapes.xl,
         colors = OutlinedTextFieldDefaults.colors(
-            focusedContainerColor = MaterialTheme.colorScheme.surfaceVariant,
-            unfocusedContainerColor = MaterialTheme.colorScheme.surfaceVariant,
+            focusedContainerColor = MaterialTheme.colorScheme.surface,
+            unfocusedContainerColor = MaterialTheme.colorScheme.surface,
             focusedBorderColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.5f),
             unfocusedBorderColor = Color.Transparent,
             cursorColor = MaterialTheme.colorScheme.primary,
@@ -577,11 +587,15 @@ fun AimInfoBanner(
             onAction.invoke()
         }
     }
+    // 横幅底色跟随深浅主题：深色下用低明度底 + 高亮文字，避免浅色 tint 直接套到深色界面
+    val bannerDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
     val (bg, fg) = when (tone) {
         AimBannerTone.INFO -> MaterialTheme.colorScheme.primaryContainer to MaterialTheme.colorScheme.onPrimaryContainer
-        AimBannerTone.WARNING -> Color(0xFFFFF4E5) to Color(0xFF8A4B00)
+        AimBannerTone.WARNING -> if (bannerDark) AimColor.BannerWarningBgDark to AimColor.BannerWarningFgDark
+            else AimColor.BannerWarningBg to AimColor.BannerWarningFg
         AimBannerTone.ERROR -> MaterialTheme.colorScheme.errorContainer to MaterialTheme.colorScheme.onErrorContainer
-        AimBannerTone.SUCCESS -> Color(0xFFE7F8EF) to Color(0xFF07633A)
+        AimBannerTone.SUCCESS -> if (bannerDark) AimColor.BannerSuccessBgDark to AimColor.BannerSuccessFgDark
+            else AimColor.BannerSuccessBg to AimColor.BannerSuccessFg
     }
     Surface(modifier = modifier.fillMaxWidth(), shape = AimShapes.md, color = bg) {
         Row(Modifier.padding(horizontal = 12.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -630,7 +644,7 @@ fun AimSectionCard(
         modifier = modifier.fillMaxWidth(),
         shape = AimShapes.lg,
         color = MaterialTheme.colorScheme.surface,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)),
+        border = BorderStroke(0.7.dp, MaterialTheme.colorScheme.outlineVariant),
     ) {
         Column(Modifier.padding(14.dp)) {
             if (!title.isNullOrBlank()) {
@@ -676,7 +690,7 @@ fun AimSettingsGroup(
             modifier = Modifier.fillMaxWidth(),
             shape = AimShapes.lg,
             color = MaterialTheme.colorScheme.surface,
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)),
+            border = BorderStroke(0.7.dp, MaterialTheme.colorScheme.outlineVariant),
         ) {
             Column {
                 items.forEachIndexed { index, item ->
@@ -686,8 +700,8 @@ fun AimSettingsGroup(
                             Modifier
                                 .padding(start = 58.dp, end = 16.dp)
                                 .fillMaxWidth()
-                                .height(0.8.dp)
-                                .background(MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)),
+                                .height(0.7.dp)
+                                .background(MaterialTheme.colorScheme.outlineVariant),
                         )
                     }
                 }
@@ -791,6 +805,12 @@ fun AimSettingsRow(
     }
 }
 
+/** LINE 风格气泡的尾巴宽度；气泡内边距与群聊昵称都按它留白。 */
+private val LINE_BUBBLE_TAIL_PADDING = 10.dp
+
+private val LINE_BUBBLE_MINE: Shape = LineBubbleShape(isMine = true, tailWidth = LINE_BUBBLE_TAIL_PADDING)
+private val LINE_BUBBLE_OTHER: Shape = LineBubbleShape(isMine = false, tailWidth = LINE_BUBBLE_TAIL_PADDING)
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun AimMessageBubble(
@@ -801,12 +821,19 @@ fun AimMessageBubble(
     showAvatar: Boolean = true,
     footer: String = "",
     footerContent: (@Composable () -> Unit)? = null,
+    /**
+     * 气泡左侧的状态位（微信式）：自己发出的消息在「发送中」显示圆形进度、失败显示可点重发的感叹号，
+     * 发送成功后不再渲染任何内容。放在气泡左侧而不是气泡下方，避免底部文字把列表撑高。
+     */
+    leadingStatus: (@Composable () -> Unit)? = null,
     onLongClick: (() -> Unit)? = null,
     onAvatarClick: (() -> Unit)? = null,
     /** 图片/视频等自带圆角的内容使用裸内容模式：不加气泡底色与内边距，避免图片四周出现气泡色空隙。 */
     bareContent: Boolean = false,
     content: @Composable ColumnScope.() -> Unit,
 ) {
+    val haptic = LocalHapticFeedback.current
+    val longPress = onLongClick
     Row(
         modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
         horizontalArrangement = if (isMine) Arrangement.End else Arrangement.Start,
@@ -818,31 +845,94 @@ fun AimMessageBubble(
             }
         }
         if (!isMine && showAvatar) Spacer(Modifier.width(8.dp))
+        val bubbleShape: androidx.compose.ui.graphics.Shape =
+            if (bareContent) AimShapes.sm else if (isMine) LINE_BUBBLE_MINE else LINE_BUBBLE_OTHER
         Column(horizontalAlignment = if (isMine) Alignment.End else Alignment.Start, modifier = Modifier.widthIn(max = 292.dp)) {
             if (!isMine && !senderName.isNullOrBlank()) {
-                Text(senderName, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp))
+                // 群聊昵称贴着气泡左上角（与气泡内文字左边缘对齐），像微信那样紧邻头像
+                Text(
+                    senderName,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(start = LINE_BUBBLE_TAIL_PADDING + 3.dp, end = 4.dp, bottom = 3.dp),
+                )
+            }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+            // 自己的消息：发送中/失败的状态位贴着气泡左侧并只与气泡垂直居中（微信效果）
+            if (isMine && leadingStatus != null) {
+                Box(Modifier.padding(end = 6.dp)) { leadingStatus() }
             }
             Surface(
-                shape = when {
-                    bareContent -> AimShapes.sm
-                    isMine -> AimShapes.bubbleMine
-                    else -> AimShapes.bubbleOther
-                },
+                shape = bubbleShape,
                 color = when {
                     bareContent -> Color.Transparent
-                    isMine -> MaterialTheme.colorScheme.primary
+                    // 自己：固定的微信/LINE 蓝底，浅色深色都用同一个蓝，文字纯白；
+                    // 对方：浅色模式纯白气泡 + 深色文字，深色模式深灰气泡 + 浅色文字。
+                    isMine -> AimColor.ChatMine
                     else -> MaterialTheme.colorScheme.surface
                 },
-                border = if (isMine || bareContent) null else BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)),
-                modifier = Modifier.combinedClickable(onClick = {}, onLongClick = onLongClick),
+                contentColor = when {
+                    bareContent -> LocalContentColor.current
+                    isMine -> Color.White
+                    else -> MaterialTheme.colorScheme.onSurface
+                },
+                border = if (isMine || bareContent) null else BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)),
+                modifier = Modifier
+                    // 微信式长按：在 Initial 阶段先接管按下事件。
+                    // 气泡内的文本用 ClickableText、图片/视频自带 clickable，都会在 Main 阶段
+                    // 消费掉手势，父级 combinedClickable 的长按就再也收不到 —— 这正是
+                    // 「文字消息长按没反应、只有表情能弹菜单」的根因。
+                    .pointerInput(longPress) {
+                        if (longPress == null) return@pointerInput
+                        awaitEachGesture {
+                            val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                            // 超时前松手或移动超过阈值，说明不是长按，交还给子级当点击处理
+                            val aborted = withTimeoutOrNull(viewConfiguration.longPressTimeoutMillis) {
+                                while (true) {
+                                    val event = awaitPointerEvent(PointerEventPass.Initial)
+                                    val change = event.changes.firstOrNull { it.id == down.id }
+                                        ?: return@withTimeoutOrNull true
+                                    if (!change.pressed) return@withTimeoutOrNull true
+                                    if ((change.position - down.position).getDistance() >
+                                        viewConfiguration.touchSlop * 2
+                                    ) {
+                                        return@withTimeoutOrNull true
+                                    }
+                                }
+                            }
+                            if (aborted != null) return@awaitEachGesture
+                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                            longPress.invoke()
+                            // 长按已触发：吞掉后续事件，避免松手时子级再触发一次点击/取消
+                            while (true) {
+                                val event = awaitPointerEvent(PointerEventPass.Initial)
+                                var stillPressed = false
+                                event.changes.forEach { change ->
+                                    if (change.pressed) {
+                                        change.consume()
+                                        stillPressed = true
+                                    }
+                                }
+                                if (!stillPressed) break
+                            }
+                        }
+                    }
+                    .combinedClickable(onClick = {}),
             ) {
                 Column(
                     Modifier.padding(
                         if (bareContent) PaddingValues(0.dp)
-                        else PaddingValues(horizontal = 12.dp, vertical = 9.dp),
+                        else PaddingValues(
+                            // 尾巴占据的那一侧多留出尖角宽度，文字/图标不会压到尾巴上
+                            start = 13.dp + if (isMine) 0.dp else LINE_BUBBLE_TAIL_PADDING,
+                            end = 13.dp + if (isMine) LINE_BUBBLE_TAIL_PADDING else 0.dp,
+                            top = 12.dp,
+                            bottom = 10.dp,
+                        ),
                     ),
                     content = content,
                 )
+            }
             }
             if (footer.isNotBlank()) {
                 Text(footer, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(start = 4.dp, end = 4.dp, top = 3.dp))

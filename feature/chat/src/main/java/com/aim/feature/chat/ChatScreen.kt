@@ -56,6 +56,7 @@ import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.ContactPage
 import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.EmojiEmotions
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.Image
@@ -109,6 +110,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -132,6 +134,7 @@ import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.core.content.FileProvider
 import com.aim.core.common.AimFormat
 import com.aim.core.common.MediaUrl
+import com.aim.feature.chat.media.MediaSaveTask
 import com.aim.core.design.components.AimAvatar
 import com.aim.core.design.components.AimBannerTone
 import com.aim.core.design.components.AimChatBackgroundDialog
@@ -141,6 +144,7 @@ import com.aim.core.design.components.AimInfoBanner
 import com.aim.core.design.components.AimLoading
 import com.aim.core.design.components.AimTextField
 import com.aim.core.design.components.AimTopBar
+import com.aim.core.design.theme.AimColor
 import com.aim.core.design.theme.AimShapes
 import com.aim.core.model.ChatMessage
 import com.aim.core.model.GroupMember
@@ -180,6 +184,16 @@ fun ChatScreen(
     val clipboard = LocalClipboardManager.current
     val context = LocalContext.current
     val resolvedMe = remember(s.conversationID) { viewModel.currentUserID() }
+    // 群聊气泡上方的发送者名字：好友备注 > 群内昵称 > 用户昵称（与微信一致）。
+    // 先铺群内昵称，再用好友备注覆盖；两者都没有时回落到服务端消息体里的用户昵称。
+    val senderNames = remember(s.friends, s.mentionMembers) {
+        val map = HashMap<String, String>()
+        s.mentionMembers.forEach { m -> if (m.nickname.isNotBlank()) map[m.userID] = m.nickname }
+        s.friends.forEach { f -> if (f.remark.isNotBlank()) map[f.friendUserID] = f.remark }
+        map
+    }
+    // 好友备注是本地资料，进会话就拉一次，保证群聊昵称优先级正确
+    LaunchedEffect(s.conversationID) { viewModel.loadFriends() }
 
     var actionMessage by remember { mutableStateOf<ChatMessage?>(null) }
     var detailMessage by remember { mutableStateOf<ChatMessage?>(null) }
@@ -439,11 +453,25 @@ fun ChatScreen(
         }
 
         val listFocusManager = LocalFocusManager.current
+        // 消息列表视口高度：键盘弹出 / 表情面板展开都会把这块压小，
+        // 此时若停在底部附近就重新贴到底部，保证最新消息始终露在输入框上方（微信行为）。
+        var viewportHeight by remember(s.conversationID) { mutableIntStateOf(0) }
         Box(
             Modifier
                 .weight(1f)
                 .fillMaxWidth()
                 .background(chatBgColor)
+                .onSizeChanged { size ->
+                    val previous = viewportHeight
+                    viewportHeight = size.height
+                    if (previous > 0 && size.height < previous && rows.isNotEmpty()) {
+                        val lastVisible = runCatching { listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index }
+                            .getOrNull() ?: rows.lastIndex
+                        if (lastVisible >= rows.lastIndex - 2) {
+                            scope.launch { listState.scrollToItem(rows.lastIndex) }
+                        }
+                    }
+                }
                 .pointerInput(Unit) {
                     // 点击消息列表空白处收起键盘与底部面板（与微信一致）。
                     // 注意：必须跳过被气泡消费的手势，否则会把「长按气泡 → 消息菜单」一并吞掉。
@@ -506,7 +534,7 @@ fun ChatScreen(
                                                     sendError = s.sendErrors[msg.clientMsgID],
                                                     sendProgress = s.sendProgress[msg.clientMsgID],
                                                     mediaBaseUrl = s.mediaBaseUrl,
-                                                    onRetry = if (msg.clientMsgID in s.retryableIDs) ({ viewModel.retrySend(msg.clientMsgID) }) else null,
+                                                    onRetry = { viewModel.retrySend(msg.clientMsgID) },
                                                     onLongClick = { viewModel.toggleSelection(msg) },
                                                     onMentionClick = { m ->
                                                         if (m.isAll) viewModel.showNotice("这条消息@了所有人")
@@ -515,6 +543,7 @@ fun ChatScreen(
                                                     onDownloadFile = viewModel::downloadFile,
                                                     onImageClick = { previewImage = msg to it },
                                                     peerName = s.title,
+                                                    senderNames = senderNames,
                                                     stickerState = s,
                                                     stickerViewModel = viewModel,
                                                 )
@@ -530,7 +559,7 @@ fun ChatScreen(
                                                 sendError = s.sendErrors[msg.clientMsgID],
                                                 sendProgress = s.sendProgress[msg.clientMsgID],
                                                 mediaBaseUrl = s.mediaBaseUrl,
-                                                onRetry = if (msg.clientMsgID in s.retryableIDs) ({ viewModel.retrySend(msg.clientMsgID) }) else null,
+                                                onRetry = { viewModel.retrySend(msg.clientMsgID) },
                                                 onLongClick = { actionMessage = msg },
                                                 onMentionClick = { m ->
                                                     if (m.isAll) viewModel.showNotice("这条消息@了所有人")
@@ -542,6 +571,7 @@ fun ChatScreen(
                                                 onAvatarClick = { uid -> if (uid.isNotBlank()) onOpenUser(uid) },
                                                 onExpandText = { sender, text -> fullText = sender to text },
                                                 peerName = s.title,
+                                                senderNames = senderNames,
                                                 stickerState = s,
                                                 stickerViewModel = viewModel,
                                             )
@@ -563,9 +593,12 @@ fun ChatScreen(
                                     val actionKey = actionMessage?.let { it.clientMsgID.ifBlank { it.serverMsgID } }
                                     if (!s.selectionMode && actionKey != null && actionKey == msg.clientMsgID.ifBlank { msg.serverMsgID }) {
                                         val actionable = actionMessage ?: msg
+                                        val mediaSave = mediaSaveAction(context, actionable, s.mediaBaseUrl)
                                         MessageActionMenu(
                                             message = actionable,
                                             me = resolvedMe,
+                                            saveMediaLabel = mediaSave?.first,
+                                            onSaveMedia = mediaSave?.second,
                                             onDismiss = { actionMessage = null },
                                             onCopy = {
                                                 val text = decodedText(actionable)
@@ -1214,7 +1247,7 @@ private fun ChatInputField(
             .onFocusChanged { if (it.isFocused) onFocused() }
             .heightIn(min = 42.dp, max = 110.dp)
             .clip(RoundedCornerShape(10.dp))
-            .background(MaterialTheme.colorScheme.surfaceVariant)
+            .background(MaterialTheme.colorScheme.surfaceContainerHigh)
             .padding(horizontal = 12.dp, vertical = 10.dp),
         textStyle = MaterialTheme.typography.bodyLarge.copy(
             color = MaterialTheme.colorScheme.onSurface,
@@ -1376,6 +1409,9 @@ private fun MessageActionMenu(
     /** 长按快捷回应：null 表示该消息不允许回应（未同步 / 已撤回 / 系统消息） */
     onReact: ((String) -> Unit)? = null,
     reactionBusy: Set<String> = emptySet(),
+    /** 媒体保存：图片=保存图片、视频=保存视频、文件=保存到本地（文案由调用方按消息类型给出） */
+    saveMediaLabel: String? = null,
+    onSaveMedia: (() -> Unit)? = null,
 ) {
     val decoded = MessageContent.decode(message)
     val canCopy = decodedText(message).isNotBlank()
@@ -1401,7 +1437,7 @@ private fun MessageActionMenu(
     ) {
         Surface(
             shape = RoundedCornerShape(10.dp),
-            color = Color(0xFF4C4C4C),
+            color = AimColor.TextTertiary,
             shadowElevation = 8.dp,
         ) {
             Column {
@@ -1423,6 +1459,9 @@ private fun MessageActionMenu(
                     if (canRevoke) MenuAction(Icons.Rounded.Undo, "撤回", onRevoke)
                     val canFavorite = onFavoriteSticker != null && (decoded is MessageBody.Image || decoded is MessageBody.Sticker)
                     if (canFavorite) MenuAction(Icons.Rounded.Add, "收藏表情", onFavoriteSticker!!)
+                    if (saveMediaLabel != null && onSaveMedia != null) {
+                        MenuAction(Icons.Rounded.Download, saveMediaLabel, onSaveMedia)
+                    }
                     MenuAction(Icons.Rounded.Info, "详情", onDetail)
                 }
             }
@@ -1467,6 +1506,58 @@ private fun DetailLine(label: String, value: String) {
     Row {
         Text("$label：", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
         Text(value.ifBlank { "-" }, style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
+    }
+}
+
+/**
+ * 长按菜单里的媒体保存动作：图片→相册、视频→相册、文件→下载目录。
+ * 返回「菜单文案 to 执行体」，非媒体消息返回 null（菜单里就不出现这一项）。
+ */
+private fun mediaSaveAction(
+    context: Context,
+    message: ChatMessage,
+    mediaBaseUrl: String,
+): Pair<String, () -> Unit>? {
+    fun mimeOf(name: String, url: String, fallback: String): String {
+        val ext = name.substringAfterLast('.', "").ifBlank { url.substringBefore('?').substringAfterLast('.', "") }.lowercase()
+        return when (ext) {
+            "jpg", "jpeg" -> "image/jpeg"
+            "png" -> "image/png"
+            "gif" -> "image/gif"
+            "webp" -> "image/webp"
+            "heic" -> "image/heic"
+            "mp4" -> "video/mp4"
+            "mov" -> "video/quicktime"
+            "mkv" -> "video/x-matroska"
+            else -> fallback
+        }
+    }
+    return when (val body = MessageContent.decode(message)) {
+        is MessageBody.Image -> "保存图片" to {
+            MediaSaveTask.save(
+                context = context,
+                url = MediaUrl.resolve(body.url, mediaBaseUrl),
+                displayName = body.name.ifBlank { "aim_image_${System.currentTimeMillis()}.jpg" },
+                mime = mimeOf(body.name, body.url, "image/jpeg"),
+            )
+        }
+        is MessageBody.Video -> "保存视频" to {
+            MediaSaveTask.save(
+                context = context,
+                url = MediaUrl.resolve(body.url, mediaBaseUrl),
+                displayName = body.name.ifBlank { "aim_video_${System.currentTimeMillis()}.mp4" },
+                mime = mimeOf(body.name, body.url, "video/mp4"),
+            )
+        }
+        is MessageBody.File -> "保存到本地" to {
+            MediaSaveTask.save(
+                context = context,
+                url = MediaUrl.resolve(body.url, mediaBaseUrl),
+                displayName = body.name.ifBlank { "aim_file_${System.currentTimeMillis()}" },
+                mime = body.mime.ifBlank { "application/octet-stream" },
+            )
+        }
+        else -> null
     }
 }
 

@@ -80,6 +80,7 @@ import com.aim.core.design.components.AimBannerTone
 import com.aim.core.design.components.AimConfirmDialog
 import com.aim.core.design.components.AimInfoBanner
 import com.aim.core.design.components.AimTextField
+import com.aim.core.design.theme.AimColor
 import com.aim.core.design.theme.AimShapes
 import com.aim.core.rtc.ActiveCallUi
 import com.aim.core.rtc.CallParticipantUi
@@ -132,7 +133,7 @@ fun CallScreen(
         CallPhase.IDLE -> ""
     }
 
-    BoxWithConstraints(Modifier.fillMaxSize().background(Color(0xFF0B0F13))) {
+    BoxWithConstraints(Modifier.fillMaxSize().background(AimColor.CallBackground)) {
         // 横竖屏自适应：以实际可用尺寸判断，分屏/小窗场景同样生效。
         val landscape = maxWidth > maxHeight
         if (active.video) {
@@ -324,7 +325,7 @@ private fun VideoCallStage(
     var swapped by rememberSaveable(active.callID) { mutableStateOf(false) }
     LaunchedEffect(localTrack == null) { if (localTrack == null) swapped = false }
 
-    BoxWithConstraints(modifier.background(Color(0xFF0B0F13))) {
+    BoxWithConstraints(modifier.background(AimColor.CallBackground)) {
         val density = LocalDensity.current
         val landscape = maxWidth > maxHeight
         val bigIsLocal = swapped && localTrack != null
@@ -404,7 +405,7 @@ private fun VideoCallStage(
                     .offset { IntOffset(offsetX.roundToInt(), offsetY.roundToInt()) }
                     .size(width = previewWidth, height = previewHeight)
                     .clip(RoundedCornerShape(12.dp))
-                    .background(Color(0xFF1B2228))
+                    .background(AimColor.CallSurface)
                     .clickable(
                         enabled = canSwap,
                         onClickLabel = if (canSwap) "切换大小画面" else null,
@@ -611,16 +612,16 @@ private fun SurfaceCard(
     speaking: Boolean,
     videoTile: Boolean,
 ) {
-    val borderColor = if (speaking) Color(0xFF34D399) else Color.Transparent
+    val borderColor = if (speaking) AimColor.CallSuccess else Color.Transparent
     val stateLabel = participantStateLabel(p.stateName)
     Box(
         Modifier
             .fillMaxWidth()
             .height(height)
             .clip(RoundedCornerShape(14.dp))
-            .background(Color(0xFF1B2228))
+            .background(AimColor.CallSurface)
             .then(
-                if (speaking) Modifier.background(Color(0xFF34D399).copy(alpha = 0.14f)) else Modifier,
+                if (speaking) Modifier.background(AimColor.CallSuccess.copy(alpha = 0.14f)) else Modifier,
             ),
         contentAlignment = Alignment.Center,
     ) {
@@ -645,7 +646,7 @@ private fun SurfaceCard(
         }
         if (speaking) {
             Box(
-                Modifier.align(Alignment.TopEnd).padding(6.dp).size(8.dp).clip(CircleShape).background(Color(0xFF34D399)),
+                Modifier.align(Alignment.TopEnd).padding(6.dp).size(8.dp).clip(CircleShape).background(AimColor.CallSuccess),
             )
         }
         Column(
@@ -653,7 +654,7 @@ private fun SurfaceCard(
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 if (speaking) {
-                    Text("正在发言", color = Color(0xFF34D399), style = MaterialTheme.typography.labelSmall, fontSize = 9.sp)
+                    Text("正在发言", color = AimColor.CallSuccess, style = MaterialTheme.typography.labelSmall, fontSize = 9.sp)
                     Spacer(Modifier.width(4.dp))
                 }
                 Text(
@@ -747,7 +748,7 @@ private fun CallControl(
         androidx.compose.material3.Surface(
             shape = CircleShape,
             color = when {
-                danger -> Color(0xFFE53935)
+                danger -> AimColor.CallDanger
                 active -> Color.White
                 else -> Color.White.copy(alpha = 0.18f)
             },
@@ -756,7 +757,7 @@ private fun CallControl(
             Box(contentAlignment = Alignment.Center) {
                 Icon(
                     icon, contentDescription = label,
-                    tint = if (active && !danger) Color(0xFF101418) else Color.White,
+                    tint = if (active && !danger) AimColor.CallIconOnActive else Color.White,
                     modifier = Modifier.size(if (compact) 21.dp else 24.dp),
                 )
             }
@@ -773,7 +774,7 @@ fun IncomingCallOverlay(
     onAccept: () -> Unit,
     onReject: () -> Unit,
 ) {
-    BoxWithConstraints(Modifier.fillMaxSize().background(Color(0xFF0E1318)), contentAlignment = Alignment.Center) {
+    BoxWithConstraints(Modifier.fillMaxSize().background(AimColor.CallBackgroundAlt), contentAlignment = Alignment.Center) {
         val landscape = maxWidth > maxHeight
         Column(
             Modifier
@@ -876,7 +877,7 @@ fun FloatingCallWindow(
                 .offset { IntOffset(position.x.roundToInt(), position.y.roundToInt()) }
                 .size(width = w, height = h)
                 .clip(shape)
-                .background(Color(0xF213191F))
+                .background(AimColor.CallOverlay)
                 .pointerInput(active.callID, maxX, maxY) {
                     detectDragGestures { change, dragAmount ->
                         change.consume()
@@ -895,7 +896,7 @@ fun FloatingCallWindow(
                 if (remote != null) {
                     LiveKitVideoSurface(remote.track, active.mediaRoom, Modifier.fillMaxSize(), mirror = false)
                 } else {
-                    Box(Modifier.fillMaxSize().background(Color(0xFF1B2228)), contentAlignment = Alignment.Center) {
+                    Box(Modifier.fillMaxSize().background(AimColor.CallSurface), contentAlignment = Alignment.Center) {
                         AimAvatar(title, null, size = 46.dp)
                     }
                 }
@@ -909,7 +910,7 @@ fun FloatingCallWindow(
                     Text(title, color = Color.White, style = MaterialTheme.typography.labelSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         if (active.phase == CallPhase.CONNECTED) {
-                            Box(Modifier.size(6.dp).clip(CircleShape).background(Color(0xFF34D399)))
+                            Box(Modifier.size(6.dp).clip(CircleShape).background(AimColor.CallSuccess))
                             Spacer(Modifier.width(4.dp))
                         }
                         Text(statusLine, color = Color.White.copy(alpha = 0.85f), style = MaterialTheme.typography.labelSmall, fontSize = 10.sp)
@@ -936,7 +937,7 @@ fun FloatingCallWindow(
                         Text(title, color = Color.White, style = MaterialTheme.typography.labelMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             if (active.phase == CallPhase.CONNECTED) {
-                                Box(Modifier.size(6.dp).clip(CircleShape).background(Color(0xFF34D399)))
+                                Box(Modifier.size(6.dp).clip(CircleShape).background(AimColor.CallSuccess))
                                 Spacer(Modifier.width(4.dp))
                             }
                             Text(statusLine, color = Color.White.copy(alpha = 0.82f), style = MaterialTheme.typography.labelSmall, fontSize = 10.sp)
@@ -957,7 +958,7 @@ private fun SmallHangupButton(onClick: () -> Unit, modifier: Modifier = Modifier
         modifier = modifier
             .size(32.dp)
             .clip(CircleShape)
-            .background(Color(0xFFE53935))
+            .background(AimColor.CallDanger)
             .clickable(onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {

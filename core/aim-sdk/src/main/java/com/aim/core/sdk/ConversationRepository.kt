@@ -16,6 +16,8 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
@@ -251,16 +253,30 @@ class ConversationRepository @Inject constructor(
             // 下面这几项都要走网络：无网络时直接按「空」处理，不再发起任何 RPC，
             // 立即用本地 SQLite 快照 + 上一次的昵称/头像完成渲染。
             // 每项加超时，避免网络抖动时远程 RPC 长时间挂起把刷新锁占满。
-            val users = if (!online || peerIDs.isEmpty()) emptyMap() else
-                (withTimeoutOrNull(REMOTE_META_TIMEOUT_MS) { runCatching { client.user.usersInfo(peerIDs) }.getOrNull() } ?: emptyList())
-                    .associateBy { it.userID }
-            val friends = if (!online || peerIDs.isEmpty()) emptyMap() else
-                (withTimeoutOrNull(REMOTE_META_TIMEOUT_MS) { runCatching { client.im.friends() }.getOrNull() } ?: emptyList())
-                    .associateBy { it.friendUserID }
-            // 已解散的群查不到资料是正常现象，单条失败不能拖垮整个会话列表
-            val groups = if (!online || groupIDs.isEmpty()) emptyMap() else
-                (withTimeoutOrNull(REMOTE_META_TIMEOUT_MS) { runCatching { client.im.groupsInfo(groupIDs) }.getOrNull() } ?: emptyList())
-                    .associateBy { it.groupID }
+            // 三项并发拉取：旧实现串行执行，最坏要等 3 × 2.5s，用户看到的就是「刷新一直转圈」。
+            val (users, friends, groups) = coroutineScope {
+                val usersDeferred = async {
+                    if (!online || peerIDs.isEmpty()) null else
+                        (withTimeoutOrNull(REMOTE_META_TIMEOUT_MS) { runCatching { client.user.usersInfo(peerIDs) }.getOrNull() } ?: emptyList())
+                            .associateBy { it.userID }
+                }
+                val friendsDeferred = async {
+                    if (!online || peerIDs.isEmpty()) null else
+                        (withTimeoutOrNull(REMOTE_META_TIMEOUT_MS) { runCatching { client.im.friends() }.getOrNull() } ?: emptyList())
+                            .associateBy { it.friendUserID }
+                }
+                // 已解散的群查不到资料是正常现象，单条失败不能拖垮整个会话列表
+                val groupsDeferred = async {
+                    if (!online || groupIDs.isEmpty()) null else
+                        (withTimeoutOrNull(REMOTE_META_TIMEOUT_MS) { runCatching { client.im.groupsInfo(groupIDs) }.getOrNull() } ?: emptyList())
+                            .associateBy { it.groupID }
+                }
+                Triple(
+                    usersDeferred.await() ?: emptyMap(),
+                    friendsDeferred.await() ?: emptyMap(),
+                    groupsDeferred.await() ?: emptyMap(),
+                )
+            }
 
             groupIDs.forEach { gid -> groups[gid]?.groupName?.let { dissolvedRegistry.rememberGroup(gid, it) } }
 

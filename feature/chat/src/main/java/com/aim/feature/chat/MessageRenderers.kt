@@ -46,6 +46,7 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -121,6 +122,11 @@ fun ChatMessageRow(
     onExpandText: ((String, String) -> Unit)? = null,
     /** 单聊对方标题，用于服务端没带 senderNickname 的消息（如通话记录）兜底头像/名字，避免露出用户 ID */
     peerName: String = "",
+    /**
+     * 群聊成员展示名：userID -> 展示名。优先级由上层装配为
+     * 「好友备注 > 群内昵称 > 用户昵称」，服务端消息体里只带用户昵称，靠这张表纠正。
+     */
+    senderNames: Map<String, String> = emptyMap(),
     stickerState: ChatUiState? = null,
     stickerViewModel: ChatViewModel? = null,
 ) {
@@ -145,23 +151,16 @@ fun ChatMessageRow(
     }
     val isMine = message.sendID == me
     val messageKey = message.clientMsgID.ifBlank { message.serverMsgID }
-    val footer = buildString {
-        append(AimFormat.time(message.sendTime))
-        if (isMine) {
-            append(" · ")
-            append(when (message.status) {
-                MessageStatus.SENDING -> if (sendProgress != null) "发送中… ${sendProgress}%" else "发送中…"
-                MessageStatus.FAILED -> "发送失败"
-                else -> "已发送"
-            })
-        }
-    }
+    // 微信式：气泡下方只留时间。发送中/失败的状态指示改到气泡左侧（见 leadingStatus），
+    // 发送成功后不再有任何「已发送」文案。
+    val footer = AimFormat.time(message.sendTime)
     // 图片和表情本身自带完整外观，走裸内容模式：气泡不再叠底色和内边距，
     // 表情像微信一样直接浮在聊天背景上，避免四周出现一块蓝色底板。
     val bareMedia = body is MessageBody.Image || body is MessageBody.Sticker || body is MessageBody.Video
     // 通话记录等系统类消息服务端不回 nickname，直接拿 sendID 当前两个字会露出用户 ID（如 "AI"）。
-    // 兜底顺序：对方昵称（单聊用会话标题）→ 自己显示「我」→ 最后才退回 sendID。
-    val senderLabel = message.senderNickname.ifBlank {
+    // 兜底顺序：好友备注 / 群内昵称（senderNames）→ 服务端昵称 → 对方昵称（单聊用会话标题）→ 自己显示「我」→ sendID。
+    val senderLabel = senderNames[message.sendID]?.takeIf { it.isNotBlank() }
+        ?: message.senderNickname.ifBlank {
         when {
             isMine -> "我"
             !isGroup && peerName.isNotBlank() -> peerName
@@ -176,34 +175,21 @@ fun ChatMessageRow(
         showAvatar = true,
         footer = footer,
         bareContent = bareMedia,
-        footerContent = if (isMine && message.status == MessageStatus.FAILED) {
-            {
-                Column(horizontalAlignment = Alignment.End, modifier = Modifier.padding(top = 2.dp)) {
-                    if (!sendError.isNullOrBlank()) {
-                        Text(
-                            text = sendError,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.error,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.widthIn(max = 232.dp).padding(horizontal = 4.dp),
-                        )
-                    }
-                    if (onRetry != null) {
-                        TextButton(
-                            onClick = onRetry,
-                            contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 8.dp, vertical = 0.dp),
-                            modifier = Modifier.height(30.dp),
-                        ) { Text("重发", style = MaterialTheme.typography.labelMedium) }
-                    }
-                }
-            }
-        } else null,
+        // 微信式发送状态：气泡左侧的转圈（发送中）/ 红色感叹号（失败，点一下重发），成功时什么都不显示。
+        leadingStatus = when {
+            !isMine -> null
+            message.status == MessageStatus.SENDING -> ({ MessageSendingIndicator(sendProgress) })
+            message.status == MessageStatus.FAILED -> ({ MessageSendFailedIndicator(onRetry) })
+            else -> null
+        },
+        // 失败的详细文案不再堆在气泡下方（微信也不显示）：左侧红色感叹号点一下即重发，
+        // 长按气泡还能在菜单里继续操作，气泡区域保持干净。
+        footerContent = null,
         onLongClick = { onLongClick(message) },
         onAvatarClick = if (onAvatarClick != null && message.sendID.isNotBlank()) ({ onAvatarClick(message.sendID) }) else null,
     ) {
         val expand: (String, Boolean) -> Unit = { text, mine ->
-            onExpandText?.invoke(if (mine) "我" else message.senderNickname.ifBlank { message.sendID }, text)
+            onExpandText?.invoke(if (mine) "我" else senderLabel, text)
         }
         MessageBodyContent(
             messageKey, body, isMine, mediaBaseUrl, onDownloadFile, onImageClick,
@@ -248,7 +234,7 @@ private fun MessageBodyContent(
         is MessageBody.File -> FileMessage(body, mediaBaseUrl, onDownloadFile)
         is MessageBody.Location -> LocationMessageCard(body, isMine)
         is MessageBody.Quote -> Column {
-            Surface(color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f), shape = AimShapes.xs) {
+            Surface(color = LocalContentColor.current.copy(alpha = 0.13f), shape = AimShapes.xs) {
                 Column(Modifier.padding(horizontal = 8.dp, vertical = 6.dp)) {
                     if (body.quotedSender.isNotBlank()) Text(body.quotedSender, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.SemiBold)
                     Text(body.quotedText.ifBlank { "引用内容" }, style = MaterialTheme.typography.bodySmall, maxLines = 3, overflow = TextOverflow.Ellipsis)
@@ -319,6 +305,58 @@ private fun MessageBodyContent(
     }
 }
 
+/**
+ * 发送中：微信在气泡左侧放一个小转圈。上传类消息额外把百分比画在圈下面（没有百分比就只转圈），
+ * 这样图片/视频/文件发送过程中用户能看出是在传，而不是「没反应」。
+ */
+@Composable
+private fun MessageSendingIndicator(progress: Int?) {
+    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+        CircularProgressIndicator(
+            modifier = Modifier.size(18.dp),
+            strokeWidth = 1.8.dp,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        if (progress != null && progress > 0 && progress < 100) {
+            Text(
+                "$progress%",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+    }
+}
+
+/** 发送失败：微信式红色感叹号，点一下直接重发（没有重发入口时只做提示）。 */
+@Composable
+private fun MessageSendFailedIndicator(onRetry: (() -> Unit)?) {
+    val retry = onRetry
+    Box(
+        // 触摸热区放大到 36dp，让「!」更容易点中（视觉仍是 20dp）
+        modifier = Modifier
+            .size(36.dp)
+            .then(if (retry != null) Modifier.clickable {
+                retry()
+            } else Modifier),
+        contentAlignment = Alignment.Center,
+    ) {
+        Box(
+            modifier = Modifier
+                .size(20.dp)
+                .clip(CircleShape)
+                .background(MaterialTheme.colorScheme.error),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(
+                "!",
+                color = MaterialTheme.colorScheme.onError,
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.Bold,
+            )
+        }
+    }
+}
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun ImageMessage(
@@ -331,8 +369,6 @@ private fun ImageMessage(
     var retry by remember(messageKey) { mutableIntStateOf(0) }
     var loading by remember(messageKey) { mutableStateOf(true) }
     var failed by remember(messageKey) { mutableStateOf(false) }
-    var menu by remember(messageKey) { mutableStateOf(false) }
-    val context = LocalContext.current
     val localUri = body.localUri.trim()
     val hasLocal = localUri.isNotBlank() && !localUri.startsWith("http")
     val remote = MediaUrl.resolve(body.thumbUrl, mediaBaseUrl).ifBlank { MediaUrl.resolve(body.url, mediaBaseUrl) }
@@ -363,8 +399,6 @@ private fun ImageMessage(
             .background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.06f))
             .combinedClickable(
                 onClick = { if (!failed) onImageClick?.invoke(body) },
-                // 长按：保存原图到相册（缩略图不是原图，这里始终按原图地址取字节）
-                onLongClick = { menu = true },
             ),
         contentAlignment = Alignment.Center,
     ) {
@@ -425,27 +459,8 @@ private fun ImageMessage(
                 }
             }
         }
-        // 长按菜单：微信式「保存到手机」。菜单挂在气泡内，位置跟随被长按的图片。
-        DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
-            DropdownMenuItem(
-                text = { Text("保存到相册") },
-                leadingIcon = { Icon(Icons.Rounded.Download, contentDescription = null) },
-                onClick = {
-                    menu = false
-                    val source = listOf(
-                        MediaUrl.resolve(body.url, mediaBaseUrl),
-                        MediaUrl.resolve(body.thumbUrl, mediaBaseUrl),
-                        localUri,
-                    ).firstOrNull { it.isNotBlank() }
-                    MediaSaveTask.save(
-                        context = context,
-                        url = source.orEmpty(),
-                        displayName = body.name.ifBlank { "aim_image_${System.currentTimeMillis()}.jpg" },
-                        mime = guessImageMime(body.name, source.orEmpty()),
-                    )
-                },
-            )
-        }
+        // 长按菜单统一由气泡层提供（AimMessageBubble），这里不再单独挂 DropdownMenu，
+        // 「保存图片 / 收藏表情 / 转发 / 撤回」都在微信式气泡菜单里。
     }
 }
 
@@ -526,8 +541,6 @@ internal fun adaptiveMediaSize(
 @Composable
 private fun VideoMessage(body: MessageBody.Video, mediaBaseUrl: String) {
     var play by remember { mutableStateOf(false) }
-    var menu by remember { mutableStateOf(false) }
-    val context = LocalContext.current
     var natural by remember { mutableStateOf<IntSize?>(null) }
     val density = LocalDensity.current.density
     val thumb = MediaUrl.resolve(body.thumbUrl, mediaBaseUrl)
@@ -552,7 +565,6 @@ private fun VideoMessage(body: MessageBody.Video, mediaBaseUrl: String) {
             .combinedClickable(
                 enabled = video.isNotBlank(),
                 onClick = { play = true },
-                onLongClick = { menu = true },
             ),
         contentAlignment = Alignment.Center,
     ) {
@@ -603,24 +615,7 @@ private fun VideoMessage(body: MessageBody.Video, mediaBaseUrl: String) {
                     .padding(horizontal = 5.dp, vertical = 1.dp),
             )
         }
-        DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
-            DropdownMenuItem(
-                text = { Text("保存到相册") },
-                leadingIcon = { Icon(Icons.Rounded.Download, contentDescription = null) },
-                onClick = {
-                    menu = false
-                    val source = listOf(MediaUrl.resolve(body.url, mediaBaseUrl), local.orEmpty())
-                        .firstOrNull { it.isNotBlank() }
-                    MediaSaveTask.save(
-                        context = context,
-                        url = source.orEmpty(),
-                        displayName = body.name.ifBlank { "aim_video_${System.currentTimeMillis()}.mp4" },
-                        mime = guessMediaMime(body.name, source.orEmpty(), "video/mp4"),
-                    )
-                },
-            )
         }
-    }
     if (play) VideoPlayerDialog(url = video, onDismiss = { play = false })
 }
 
@@ -888,7 +883,7 @@ private fun VoiceMessage(messageKey: String, body: MessageBody.Voice, isMine: Bo
     val totalMs = if (isCurrent && voiceState.durationMs > 0L) voiceState.durationMs else body.duration * 1000L
     val totalSec = (totalMs / 1000.0).roundToInt().coerceAtLeast(1)
     val progress = if (isCurrent && totalMs > 0L) (voiceState.positionMs.toFloat() / totalMs).coerceIn(0f, 1f) else 0f
-    val contentColor = if (isMine) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface
+    val contentColor = LocalContentColor.current
     val subColor = contentColor.copy(alpha = 0.78f)
     val width = (110f + (totalSec.coerceIn(1, 60) - 1) * 1.8f).coerceIn(110f, 220f).dp
 
@@ -988,14 +983,11 @@ private fun VoiceWaves(color: Color) {
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun FileMessage(body: MessageBody.File, mediaBaseUrl: String, onDownloadFile: (String, String, String) -> Unit) {
-    val context = LocalContext.current
-    var menu by remember { mutableStateOf(false) }
     Box {
         Row(
             verticalAlignment = Alignment.CenterVertically,
             modifier = Modifier.combinedClickable(
                 onClick = { if (body.url.isNotBlank()) onDownloadFile(body.url, body.name, body.mime) },
-                onLongClick = { menu = true },
             ),
         ) {
             Box(Modifier.size(40.dp).clip(AimShapes.sm).background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f)), contentAlignment = Alignment.Center) {
@@ -1009,21 +1001,6 @@ private fun FileMessage(body: MessageBody.File, mediaBaseUrl: String, onDownload
             IconButton(onClick = { onDownloadFile(body.url, body.name, body.mime) }, enabled = body.url.isNotBlank()) {
                 Icon(Icons.Rounded.Download, contentDescription = "下载文件")
             }
-        }
-        DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
-            DropdownMenuItem(
-                text = { Text("保存到本地") },
-                leadingIcon = { Icon(Icons.Rounded.Download, contentDescription = null) },
-                onClick = {
-                    menu = false
-                    MediaSaveTask.save(
-                        context = context,
-                        url = MediaUrl.resolve(body.url, mediaBaseUrl),
-                        displayName = body.name.ifBlank { "aim_file_${System.currentTimeMillis()}" },
-                        mime = body.mime.ifBlank { "application/octet-stream" },
-                    )
-                },
-            )
         }
     }
 }

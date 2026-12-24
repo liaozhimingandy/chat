@@ -48,6 +48,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -210,7 +211,8 @@ fun ConversationsScreen(
                     modifier = Modifier
                         .weight(1f)
                         .clip(androidx.compose.foundation.shape.RoundedCornerShape(10.dp))
-                        .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f))
+                        // 搜索条放在浅灰页面上，用白色内容面，与下方白色列表同一层级
+                        .background(MaterialTheme.colorScheme.surface)
                         .clickable(onClick = onOpenSearch)
                         .padding(horizontal = 12.dp, vertical = 9.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -291,9 +293,17 @@ fun ConversationsScreen(
             } else {
                 { listState.firstVisibleItemIndex == 0 && listState.firstVisibleItemScrollOffset == 0 }
             }
+            // 刷新指示器只属于「用户手动下拉」：后台/事件驱动的静默刷新不再让转圈一直挂着。
+            var manualRefreshing by remember { mutableStateOf(false) }
+            LaunchedEffect(state.refreshing) {
+                if (!state.refreshing) manualRefreshing = false
+            }
             AimPullToRefresh(
-                refreshing = state.refreshing,
-                onRefresh = viewModel::manualRefresh,
+                refreshing = state.refreshing && manualRefreshing,
+                onRefresh = {
+                    manualRefreshing = true
+                    viewModel.manualRefresh()
+                },
                 modifier = Modifier.fillMaxSize(),
                 canPullDown = canPullDown,
             ) {
@@ -330,7 +340,12 @@ fun ConversationsScreen(
                             icon = if (filter == ChatFilter.UNREAD) Icons.Rounded.MarkEmailRead else Icons.Rounded.Groups,
                         )
                     }
-                    else -> LazyColumn(
+                    // 会话列表主体：白色内容区域，行间用细分割线，不再给每行单独套卡片
+                    else -> Surface(
+                        modifier = Modifier.fillMaxSize(),
+                        color = MaterialTheme.colorScheme.surface,
+                    ) {
+                    LazyColumn(
                         state = listState,
                         modifier = Modifier.fillMaxSize(),
                         contentPadding = androidx.compose.foundation.layout.PaddingValues(top = 4.dp, bottom = 96.dp),
@@ -399,6 +414,7 @@ fun ConversationsScreen(
                                 }
                             }
                         }
+                    }
                     }
                 }
             }
@@ -567,7 +583,7 @@ private fun FriendPickerList(
     onToggle: (String) -> Unit,
     onPick: (Friend) -> Unit,
 ) {
-    AimTextField(value = filter, onValueChange = onFilterChange, label = "搜索好友", placeholder = "昵称或 AIM ID")
+    AimTextField(value = filter, onValueChange = onFilterChange, label = "搜索好友", placeholder = "昵称、用户名或用户 ID")
     Spacer(Modifier.height(6.dp))
     if (friends.isEmpty()) {
         Text(
@@ -610,7 +626,7 @@ private fun FriendPickerList(
                 Spacer(Modifier.width(10.dp))
                 Column(Modifier.weight(1f)) {
                     Text(friend.displayName, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Text("AIM ID：${friend.friendUserID}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text("用户 ID：${friend.friendUserID}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             }
         }

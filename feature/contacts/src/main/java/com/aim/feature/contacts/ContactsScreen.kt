@@ -74,6 +74,7 @@ import com.aim.core.design.components.AimEmptyState
 import com.aim.core.design.components.AimErrorState
 import com.aim.core.design.components.AimGroupAvatar
 import com.aim.core.design.components.AimGroupAvatarGrid
+import com.aim.core.design.components.AimGroupDivider
 import com.aim.core.design.components.AimInfoBanner
 import com.aim.core.design.components.AimLoading
 import com.aim.core.design.components.AimSearchField
@@ -219,7 +220,8 @@ fun ContactsScreen(
                 ContactsSubPage.MAIN -> {
                     LazyColumn(
                         state = listState,
-                        modifier = Modifier.fillMaxSize(),
+                        // 通讯录主体：白色内容区域（页面底色是浅灰）
+                        modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surface),
                         contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = 80.dp),
                     ) {
                         item(key = "shortcut_new_friend") {
@@ -231,6 +233,8 @@ fun ContactsScreen(
                                 trailing = pendingCount > 0,
                                 trailingText = if (pendingCount > 0) "$pendingCount" else "",
                                 onClick = { subPage = ContactsSubPage.REQUESTS },
+                                // 分组内细分割线（文字起始 72dp）
+                                dividerAfter = true,
                             )
                         }
                         item(key = "shortcut_groups") {
@@ -243,6 +247,7 @@ fun ContactsScreen(
                                 trailingText = if (s.groups.groups.isNotEmpty()) "${s.groups.groups.size}" else "",
                                 trailingBadge = false,
                                 onClick = { subPage = ContactsSubPage.GROUPS },
+                                dividerAfter = true,
                             )
                         }
                         if (s.contacts.loading && friendRows.isEmpty()) {
@@ -266,7 +271,7 @@ fun ContactsScreen(
                                     is FriendListRow.Item -> "f_${row.friend.friendUserID}"
                                     is FriendListRow.Self -> "self"
                                 } },
-                            ) { _, row ->
+                            ) { index, row ->
                                 when (row) {
                                     is FriendListRow.Header -> Text(
                                         row.letter,
@@ -274,9 +279,16 @@ fun ContactsScreen(
                                         color = MaterialTheme.colorScheme.primary,
                                         modifier = Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 5.dp),
                                     )
-                                    is FriendListRow.Item -> FriendRow(row.friend) { onOpenContact(row.friend.friendUserID) }
-                                    is FriendListRow.Self -> SelfContactRow(row.user) {
-                                        onOpenChat(ConversationIds.direct(row.user.userID, row.user.userID))
+                                    is FriendListRow.Item -> Column {
+                                        FriendRow(row.friend) { onOpenContact(row.friend.friendUserID) }
+                                        // 同一字母分组内部的细分割线；遇到下一个分组标题则不画
+                                        if (friendRows.getOrNull(index + 1) !is FriendListRow.Header) AimGroupDivider(startPadding = 72.dp)
+                                    }
+                                    is FriendListRow.Self -> Column {
+                                        SelfContactRow(row.user) {
+                                            onOpenChat(ConversationIds.direct(row.user.userID, row.user.userID))
+                                        }
+                                        if (friendRows.getOrNull(index + 1) !is FriendListRow.Header) AimGroupDivider(startPadding = 72.dp)
                                     }
                                 }
                             }
@@ -351,7 +363,7 @@ fun ContactsScreen(
 
                 ContactsSubPage.REQUESTS -> {
                     if (s.contacts.requests.isEmpty()) AimEmptyState("暂无好友申请", "新的好友申请会显示在这里", Icons.Rounded.PersonAdd)
-                    else LazyColumn(Modifier.fillMaxSize(), contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = 80.dp)) {
+                    else LazyColumn(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surface), contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = 80.dp)) {
                         itemsIndexed(s.contacts.requests, key = { _, r -> "${r.fromUserID}_${r.createTime}" }) { _, r ->
                             Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
                                 AimAvatar(r.nickname.ifBlank { r.fromUserID }, r.faceURL, size = 46.dp)
@@ -376,7 +388,7 @@ fun ContactsScreen(
                     if (s.groups.loading && s.groups.groups.isEmpty()) AimLoading("正在加载群组…")
                     else if (s.groups.error != null && s.groups.groups.isEmpty()) AimErrorState(s.groups.error ?: "", onRetry = viewModel::refresh)
                     else if (s.groups.groups.isEmpty()) AimEmptyState("还没有群聊", "创建一个群聊并邀请成员", Icons.Rounded.Groups, actionLabel = "创建群聊") { showCreateGroup = true }
-                    else LazyColumn(Modifier.fillMaxSize(), contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = 80.dp)) {
+                    else LazyColumn(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surface), contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = 80.dp)) {
                         itemsIndexed(s.groups.groups, key = { _, g -> g.groupID }) { _, g ->
                             Row(Modifier.fillMaxWidth().clickable { onOpenGroup(g.groupID) }.padding(horizontal = 16.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
                                 AimGroupAvatarGrid(members = s.groupAvatars[g.groupID].orEmpty(), size = 48.dp)
@@ -411,7 +423,7 @@ fun ContactsScreen(
             title = { Text("创建群聊") },
             text = {
                 Column {
-                    AimTextField(groupFilter, { groupFilter = it }, label = "搜索好友", placeholder = "昵称或 AIM ID")
+                    AimTextField(groupFilter, { groupFilter = it }, label = "搜索好友", placeholder = "昵称、用户名或用户 ID")
                     Spacer(Modifier.height(6.dp))
                     when {
                         s.contacts.friends.isEmpty() -> Text(
@@ -444,7 +456,7 @@ fun ContactsScreen(
                                     Spacer(Modifier.width(8.dp))
                                     Column(Modifier.weight(1f)) {
                                         Text(friend.displayName, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                        Text("AIM ID：${friend.friendUserID}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        Text("用户 ID：${friend.friendUserID}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                     }
                                 }
                             }
@@ -478,8 +490,11 @@ private fun ContactEntryRow(
     trailingText: String = "",
     /** true：红色圆形角标（新的朋友这类未处理数量）；false：普通灰色数字（群聊数量这类纯统计） */
     trailingBadge: Boolean = true,
+    /** true：行底部画分组内细分割线（文字起始 72dp，与头像/文字对齐） */
+    dividerAfter: Boolean = false,
     onClick: () -> Unit,
 ) {
+    Column(Modifier.fillMaxWidth()) {
     Row(
         Modifier.fillMaxWidth().clickable(onClick = onClick).padding(horizontal = 16.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -509,6 +524,8 @@ private fun ContactEntryRow(
             Spacer(Modifier.width(4.dp))
         }
         Icon(Icons.Rounded.ChevronRight, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+    if (dividerAfter) AimGroupDivider(startPadding = 72.dp)
     }
 }
 

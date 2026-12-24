@@ -42,6 +42,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import com.aim.core.design.theme.AimColor
 import com.aim.core.design.components.AimBannerTone
 import com.aim.core.design.components.AimInfoBanner
 import com.aim.core.design.components.AimSecondaryButton
@@ -118,9 +119,9 @@ fun QrNameCardImage(bitmap: Bitmap?, description: String, modifier: Modifier = M
                 contentAlignment = Alignment.Center,
             ) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    androidx.compose.material3.Icon(Icons.Rounded.QrCode2, contentDescription = null, tint = Color(0xFF444444))
+                    androidx.compose.material3.Icon(Icons.Rounded.QrCode2, contentDescription = null, tint = AimColor.NeutralIcon)
                     Spacer(Modifier.height(8.dp))
-                    Text("名片生成中…", color = Color(0xFF444444), style = MaterialTheme.typography.bodySmall)
+                    Text("名片生成中…", color = AimColor.NeutralIcon, style = MaterialTheme.typography.bodySmall)
                 }
             }
         }
@@ -158,12 +159,12 @@ fun QrCodeCard(
                     androidx.compose.material3.Icon(
                         Icons.Rounded.QrCode2,
                         contentDescription = null,
-                        tint = Color(0xFF444444),
+                        tint = AimColor.NeutralIcon,
                     )
                     Spacer(Modifier.height(8.dp))
                     Text(
                         text = "二维码生成失败",
-                        color = Color(0xFF444444),
+                        color = AimColor.NeutralIcon,
                         style = MaterialTheme.typography.bodySmall,
                         textAlign = TextAlign.Center,
                     )

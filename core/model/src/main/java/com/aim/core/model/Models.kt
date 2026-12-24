@@ -7,8 +7,13 @@ data class AimUser(
     val nickname: String = "",
     val faceURL: String = "",
     val createTime: Long = 0,
+    /** 公开用户名（user_name）：可空、全局唯一、大小写不敏感。空串表示未设置。 */
+    val userName: String = "",
 ) {
     val displayName: String get() = nickname.ifBlank { userID }
+
+    /** 有用户名时展示「用户名」，否则展示用户 ID —— 用户名不等于昵称，也不替代用户 ID。 */
+    val identityLabel: String get() = if (userName.isNotBlank()) "@$userName" else userID
 }
 
 object MentionTypes {

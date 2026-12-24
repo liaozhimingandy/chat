@@ -114,7 +114,7 @@ class ContactsViewModel @Inject constructor(
     fun setQuery(q: String) { query.value = q }
     fun clearMessage() { message.value = null; error.value = null }
 
-    /** 第一步：按 AIM ID 拉对方公开资料，先展示再让用户决定是否发申请（对齐微信「添加到通讯录」） */
+    /** 第一步：按用户名（user_name）或用户 ID 拉对方公开资料，先展示再让用户决定是否发申请（对齐微信「添加到通讯录」） */
     fun lookupUser(userID: String) {
         viewModelScope.launch {
             lookupBusy.value = true

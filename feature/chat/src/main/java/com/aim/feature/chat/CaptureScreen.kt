@@ -84,6 +84,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
 import java.io.FileOutputStream
 import kotlin.math.abs
+import com.aim.core.design.theme.AimColor
 
 /**
  * 微信式拍摄页：打开后直接进入取景，轻点底部快门拍照，长按同一快门录像，松开发送视频。
@@ -391,7 +392,7 @@ fun CaptureScreen(
             error?.let { msg ->
                 Text(
                     msg,
-                    color = Color(0xFFFFB4AB),
+                    color = MaterialTheme.colorScheme.error,
                     style = MaterialTheme.typography.bodySmall,
                     textAlign = TextAlign.Center,
                     modifier = Modifier.padding(horizontal = 24.dp, vertical = 6.dp),
@@ -434,7 +435,7 @@ fun CaptureScreen(
                             Modifier
                                 .size(if (recording) 30.dp else 56.dp)
                                 .clip(if (recording) androidx.compose.foundation.shape.RoundedCornerShape(8.dp) else CircleShape)
-                                .background(if (recording) Color(0xFFE53935) else Color.White),
+                                .background(if (recording) AimColor.Danger else Color.White),
                         )
                     }
                 }
@@ -537,7 +538,7 @@ private fun CapturedMediaPreview(
 
 private data class CapturedMedia(val uri: Uri, val kind: String)
 
-private val AimColorDanger = Color(0xFFE53935)
+private val AimColorDanger = AimColor.Danger
 private const val LONG_PRESS_MS = 420L
 
 /** 平台 Camera + MediaRecorder 控制器：所有相机操作串行在同一后台线程。 */

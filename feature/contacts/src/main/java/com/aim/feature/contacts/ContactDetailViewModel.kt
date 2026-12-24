@@ -62,7 +62,7 @@ class ContactDetailViewModel @Inject constructor(
             runCatching {
                 val profile = sdk.ensureClient().user.usersInfo(listOf(userID)).firstOrNull { it.userID == userID }
                     ?: throw AimError(1002, "用户 $userID 不存在或已注销")
-                val user = AimUser(profile.userID, profile.nickname, profile.faceURL, profile.createTime)
+                val user = AimUser(profile.userID, profile.nickname, profile.faceURL, profile.createTime, profile.userName)
                 contactsRepo.refresh()
                 val contactState = contactsRepo.state.value
                 Pair(user, contactState)

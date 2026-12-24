@@ -530,7 +530,7 @@ class AuthRepository @Inject constructor(
 
     private suspend fun fetchUser(userID: String): AimUser? {
         val profile = sdk.ensureClient().user.usersInfo(listOf(userID)).firstOrNull { it.userID == userID } ?: return null
-        return AimUser(profile.userID, profile.nickname, profile.faceURL, profile.createTime)
+        return AimUser(profile.userID, profile.nickname, profile.faceURL, profile.createTime, profile.userName)
     }
 
     suspend fun switchAccount(userID: String): Result<Unit> = runCatching {
@@ -628,6 +628,48 @@ class AuthRepository @Inject constructor(
         val session = current.session.copy(nickname = user.nickname, faceURL = user.faceURL)
         vault.upsert(session, makeActive = true)
         _state.value = current.copy(user = user, session = session)
+    }
+
+    // ---- 公开用户名（user_name）----
+    //
+    // 约定：用户名可空、全局唯一、大小写不敏感；唯一性与格式由服务端判定，
+    // 这里只透传结果并同步本地用户资料，不在客户端实现第二套规则。
+
+    /** 读取自己的用户名；空串表示未设置（不是错误）。 */
+    suspend fun loadUserName(): Result<String> = runCatching {
+        val current = _state.value as? SessionState.SignedIn ?: throw AimError(AimError.AUTH, "未登录")
+        val state = sdk.ensureClient().user.userName()
+        val name = if (state.set) state.userName else ""
+        if (current.user.userName != name) {
+            _state.value = current.copy(user = current.user.copy(userName = name))
+        }
+        name
+    }
+
+    /**
+     * 设置或修改自己的用户名；[userName] 传空串表示清除。
+     * 失败（格式非法 / 重名 / 保留字）时抛错，原用户名保持不变。
+     */
+    suspend fun setUserName(userName: String): Result<String> = runCatching {
+        val current = _state.value as? SessionState.SignedIn ?: throw AimError(AimError.AUTH, "未登录")
+        val state = sdk.ensureClient().user.setUserName(userName.trim())
+        val name = if (state.set) state.userName else ""
+        _state.value = current.copy(user = current.user.copy(userName = name))
+        // 用户名不影响 user_id / account_id / 好友 / 群组 / 历史消息；
+        // 这里只回读一次公开资料，保证改了名之后本端展示与其它端一致。
+        runCatching { refreshSelf() }
+        name
+    }
+
+    /** 用户名可用性检查（交互辅助）；返回 available/reason/normalized。 */
+    suspend fun checkUserName(userName: String): Result<im.aim.sdk.AIMUserNameCheck> = runCatching {
+        sdk.ensureClient().user.checkUserName(userName.trim())
+    }
+
+    /** 按用户名精确搜索用户；未命中返回 null。 */
+    suspend fun findUserByUserName(userName: String): Result<AimUser?> = runCatching {
+        val profile = sdk.ensureClient().user.findByUserName(userName.trim()) ?: return@runCatching null
+        AimUser(profile.userID, profile.nickname, profile.faceURL, profile.createTime, profile.userName)
     }
 
     fun clearError() {

@@ -43,6 +43,7 @@ import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.style.TextDecoration
 import com.aim.core.common.link.LinkTextParser
+import com.aim.core.design.theme.AimColor
 import com.aim.core.design.components.AimLinkedText
 import com.aim.core.navigation.LinkRouter
 import com.aim.core.model.MentionElem
@@ -112,7 +113,7 @@ fun AtTextMessageContent(
     val collapsed = laidOutLines > LONG_TEXT_LINES
     val context = LocalContext.current
     val contentColor = LocalContentColor.current
-    val mentionColor = if (contentColor.isLight()) Color(0xFFFFD54F) else MaterialTheme.colorScheme.primary
+    val mentionColor = if (contentColor.isLight()) AimColor.MentionHighlight else MaterialTheme.colorScheme.primary
     val validMentions = remember(text, mentions) {
         mentions.filter { it.start >= 0 && it.length > 0 && it.end <= text.length }
             .sortedBy { it.start }

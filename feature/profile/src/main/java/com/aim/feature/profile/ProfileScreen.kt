@@ -66,7 +66,7 @@ fun ProfileScreen(
                 Column(Modifier.weight(1f)) {
                     Text(user?.displayName ?: "未登录", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     Spacer(Modifier.height(2.dp))
-                    Text(if (user != null) "AIM ID：${user.userID}" else "请先登录", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(if (user != null) "用户 ID：${user.userID}" else "请先登录", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
                 Icon(Icons.Rounded.ChevronRight, contentDescription = "个人资料", tint = MaterialTheme.colorScheme.onSurfaceVariant)
             }

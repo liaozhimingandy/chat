@@ -60,6 +60,7 @@ import com.aim.core.design.components.AimInfoBanner
 import com.aim.core.design.components.AimLoading
 import com.aim.core.design.components.AimPrimaryButton
 import com.aim.core.design.components.AimTextField
+import com.aim.core.design.theme.AimColor
 import com.aim.core.design.theme.AimShapes
 import com.aim.core.sdk.SessionState
 import java.io.File
@@ -92,7 +93,7 @@ fun AuthScreen(
     // 全屏背景需要系统栏跟着变深色 + 亮色图标，否则顶部/底部会留白条
     DarkSystemBars()
 
-    Box(Modifier.fillMaxSize().background(Color(0xFF0B1220))) {
+    Box(Modifier.fillMaxSize().background(AimColor.AuthBackground)) {
         // 背景图 + 压暗渐变：保证文字/按钮在任何底图上都清晰
         if (background != null) {
             Image(
@@ -107,10 +108,10 @@ fun AuthScreen(
                 .fillMaxSize()
                 .background(
                     Brush.verticalGradient(
-                        0f to Color(0x8C060B16),
-                        0.38f to Color(0x4D060B16),
-                        0.70f to Color(0xB3060B16),
-                        1f to Color(0xE6060B16),
+                        0f to AimColor.AuthScrim.copy(alpha = 0.55f),
+                        0.38f to AimColor.AuthScrim.copy(alpha = 0.30f),
+                        0.70f to AimColor.AuthScrim.copy(alpha = 0.70f),
+                        1f to AimColor.AuthScrim.copy(alpha = 0.90f),
                     ),
                 ),
         )
@@ -322,7 +323,7 @@ private fun PrivacyConsentRow(
         Text(
             "《用户协议》",
             style = MaterialTheme.typography.labelMedium,
-            color = Color(0xFF8AB4FF),
+            color = AimColor.AuthAccent,
             modifier = Modifier.clickable(enabled = onOpenTerms != null) { onOpenTerms?.invoke() },
             textAlign = TextAlign.Center,
         )
@@ -334,7 +335,7 @@ private fun PrivacyConsentRow(
         Text(
             "《隐私政策》",
             style = MaterialTheme.typography.labelMedium,
-            color = Color(0xFF8AB4FF),
+            color = AimColor.AuthAccent,
             modifier = Modifier.clickable(enabled = onOpenPrivacy != null) { onOpenPrivacy?.invoke() },
         )
     }
@@ -396,7 +397,7 @@ private fun DebugPanel(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
             Spacer(Modifier.height(12.dp))
-            AimTextField(state.userID, onUserID, label = "AIM ID（可选）", leadingIcon = Icons.Rounded.Person)
+            AimTextField(state.userID, onUserID, label = "用户 ID（可选）", leadingIcon = Icons.Rounded.Person)
             Spacer(Modifier.height(8.dp))
             AimTextField(
                 state.token, onToken,

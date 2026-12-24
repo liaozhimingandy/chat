@@ -63,10 +63,13 @@ fun ProfileInfoScreen(
     viewModel: ProfileViewModel = hiltViewModel(),
 ) {
     val s by viewModel.state.collectAsState()
+    val userNameUi by viewModel.userNameUi.collectAsState()
     val user = (s.session as? SessionState.SignedIn)?.user
     val clipboard = LocalClipboardManager.current
     var nickname by remember(user?.userID) { mutableStateOf(user?.nickname.orEmpty()) }
     var faceURL by remember(user?.userID) { mutableStateOf(user?.faceURL.orEmpty()) }
+    var userNameDraft by remember { mutableStateOf("") }
+    LaunchedEffect(userNameUi.userName) { userNameDraft = userNameUi.userName }
     // 选中的本地图片先进入预览，确认后才上传替换
     var pendingAvatar by remember { mutableStateOf<Uri?>(null) }
     LaunchedEffect(user?.nickname) {
@@ -105,9 +108,15 @@ fun ProfileInfoScreen(
                     Column(Modifier.weight(1f)) {
                         Text(nickname.ifBlank { "未设置昵称" }, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
                         Spacer(Modifier.height(2.dp))
+                        Text(
+                            if (user?.userName.isNullOrBlank()) "未设置用户名" else "@${user?.userName}",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Spacer(Modifier.height(2.dp))
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Text(
-                                "AIM ID：${user?.userID.orEmpty()}",
+                                "用户 ID：${user?.userID.orEmpty()}",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 modifier = Modifier.weight(1f),
@@ -117,10 +126,10 @@ fun ProfileInfoScreen(
                                 onClick = {
                                     user?.userID?.takeIf { it.isNotBlank() }?.let {
                                         clipboard.setText(AnnotatedString(it))
-                                        viewModel.showNotice("已复制 AIM ID")
+                                        viewModel.showNotice("已复制用户 ID")
                                     }
                                 },
-                            ) { Icon(Icons.Rounded.ContentCopy, contentDescription = "复制 AIM ID") }
+                            ) { Icon(Icons.Rounded.ContentCopy, contentDescription = "复制用户 ID") }
                         }
                     }
                 }
@@ -134,6 +143,59 @@ fun ProfileInfoScreen(
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
+            }
+            Spacer(Modifier.height(16.dp))
+            // 用户名（user_name）：公开身份标识，可空、全局唯一、大小写不敏感。
+            // 与昵称完全分开：昵称可重复，用户名不能；改用户名不影响用户 ID、好友、群组与历史消息。
+            AimSectionCard(title = "用户名") {
+                Text(
+                    if (userNameUi.set) "当前用户名：@${userNameUi.userName}" else "当前未设置用户名",
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.Medium,
+                )
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    "用户名用于好友精确搜索与名片展示，3–32 位，字母开头，只能包含英文字母、数字与下划线；不区分大小写，全局唯一。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Spacer(Modifier.height(10.dp))
+                AimTextField(
+                    value = userNameDraft,
+                    onValueChange = {
+                        userNameDraft = it
+                        viewModel.onUserNameDraftChange(it)
+                    },
+                    label = "用户名",
+                    placeholder = "例如 zhangsan",
+                )
+                if (userNameUi.hint != null) {
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        userNameUi.hint ?: "",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (userNameUi.hintOk) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error,
+                    )
+                }
+                Spacer(Modifier.height(10.dp))
+                Row(Modifier.fillMaxWidth()) {
+                    AimPrimaryButton(
+                        text = if (userNameUi.busy) "保存中…" else if (userNameUi.set) "修改用户名" else "设置用户名",
+                        onClick = { viewModel.saveUserName(userNameDraft) },
+                        enabled = !userNameUi.busy && userNameDraft.isNotBlank(),
+                        loading = userNameUi.busy,
+                        modifier = Modifier.weight(1f),
+                    )
+                    if (userNameUi.set) {
+                        Spacer(Modifier.width(10.dp))
+                        AimSecondaryButton(
+                            text = "清除",
+                            onClick = { viewModel.saveUserName("") },
+                            enabled = !userNameUi.busy,
+                            modifier = Modifier.weight(0.45f),
+                        )
+                    }
+                }
             }
             Spacer(Modifier.height(16.dp))
             AimPrimaryButton(
