@@ -177,6 +177,8 @@ fun ChatScreen(
     onStartVideoCall: (peerID: String) -> Unit,
     onStartGroupCall: (groupID: String, video: Boolean) -> Unit,
     onOpenUser: (userID: String) -> Unit = {},
+    onOpenStickerMarket: () -> Unit = {},
+    onOpenStickerManage: () -> Unit = {},
     viewModel: ChatViewModel = hiltViewModel(),
 ) {
     val s by viewModel.state.collectAsState()
@@ -895,6 +897,8 @@ fun ChatScreen(
                         state = s,
                         viewModel = viewModel,
                         canSendText = s.draft.isNotBlank() && !overLimit,
+                        onOpenStickerMarket = onOpenStickerMarket,
+                        onOpenStickerManage = onOpenStickerManage,
                     )
                     s.attachmentMenuOpen -> AttachmentPanel(
                         onPickImage = {

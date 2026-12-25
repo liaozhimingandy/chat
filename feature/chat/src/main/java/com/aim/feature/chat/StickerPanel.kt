@@ -91,6 +91,8 @@ fun StickerPanel(
     state: ChatUiState,
     viewModel: ChatViewModel,
     canSendText: Boolean,
+    onOpenStickerMarket: () -> Unit = {},
+    onOpenStickerManage: () -> Unit = {},
 ) {
     var detailPack by remember { mutableStateOf<StickerPack?>(null) }
     val activePack = remember(state.installedStickerPacks, state.stickerActivePackID) {
@@ -133,6 +135,29 @@ fun StickerPanel(
                     IconButton(onClick = viewModel::loadStickerState, modifier = Modifier.size(34.dp)) {
                         Icon(Icons.Rounded.Refresh, contentDescription = "刷新表情包", modifier = Modifier.size(18.dp))
                     }
+                }
+                // 快速进入表情市场 / 表情管理（与管理页排序保持同一份服务端状态）
+                item {
+                    Text(
+                        "市场",
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(14.dp))
+                            .clickable { onOpenStickerMarket() }
+                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                }
+                item {
+                    Text(
+                        "管理",
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(14.dp))
+                            .clickable { onOpenStickerManage() }
+                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                 }
                 if (tabNeedsClear(state.stickerTab)) {
                     item {

@@ -368,6 +368,8 @@ private fun MainNavigation(
                     onOpenMyQr = { navController.navigate("profile/qr") },
                     onOpenAddFriend = { navController.navigate("addfriend") },
                     onOpenSystemNotices = { navController.navigate("system/notices") },
+                    onOpenStickerMarket = { navController.navigate("sticker/market") },
+                    onOpenStickerManage = { navController.navigate("sticker/manage") },
                 )
             }
             composable("addfriend") {
@@ -438,6 +440,29 @@ private fun MainNavigation(
             }
             composable("profile/qr") {
                 com.aim.feature.qr.ui.MyQRCodeScreen(onBack = { navController.popBackStack() })
+            }
+            composable("sticker/market") {
+                com.aim.feature.sticker.StickerMarketScreen(
+                    onBack = { navController.popBackStack() },
+                    onOpenDetail = { packID -> navController.navigate("sticker/pack/$packID") },
+                    onOpenManage = { navController.navigate("sticker/manage") { launchSingleTop = true } },
+                )
+            }
+            composable(
+                route = "sticker/pack/{packID}",
+                arguments = listOf(androidx.navigation.navArgument("packID") { type = androidx.navigation.NavType.StringType }),
+            ) { entry ->
+                com.aim.feature.sticker.StickerPackDetailScreen(
+                    packID = entry.arguments?.getString("packID").orEmpty(),
+                    onBack = { navController.popBackStack() },
+                )
+            }
+            composable("sticker/manage") {
+                com.aim.feature.sticker.StickerManageScreen(
+                    onBack = { navController.popBackStack() },
+                    onOpenMarket = { navController.navigate("sticker/market") { launchSingleTop = true } },
+                    onOpenDetail = { packID -> navController.navigate("sticker/pack/$packID") },
+                )
             }
             composable("settings/general") {
                 GeneralSettingsScreen(
@@ -542,6 +567,8 @@ private fun MainNavigation(
                         val self = (viewModel.session.value as? SessionState.SignedIn)?.user?.userID
                         if (uid == self) navController.navigate("profile/info") else navController.navigate("contact/$uid")
                     },
+                    onOpenStickerMarket = { navController.navigate("sticker/market") },
+                    onOpenStickerManage = { navController.navigate("sticker/manage") },
                 )
             }
             composable(
@@ -665,6 +692,8 @@ private fun MainTabs(
     onOpenMyQr: () -> Unit,
     onOpenAddFriend: () -> Unit,
     onOpenSystemNotices: () -> Unit = {},
+    onOpenStickerMarket: () -> Unit = {},
+    onOpenStickerManage: () -> Unit = {},
 ) {
     var selectedTab by rememberSaveable { mutableStateOf(MainTab.CHATS.name) }
     var addFriendRequest by remember { mutableStateOf(false) }
@@ -701,6 +730,8 @@ private fun MainTabs(
                         onOpenMyQr = onOpenMyQr,
                         onOpenCallHistory = onOpenCallHistory,
                         onOpenScan = onOpenScan,
+                        onOpenStickerMarket = onOpenStickerMarket,
+                        onOpenStickerManage = onOpenStickerManage,
                     )
                 }
             }

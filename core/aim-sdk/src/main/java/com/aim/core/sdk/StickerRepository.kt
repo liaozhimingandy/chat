@@ -4,9 +4,12 @@ import android.content.Context
 import com.aim.core.common.AimError
 import com.aim.core.common.AimTls
 import com.aim.core.model.StickerAsset
+import com.aim.core.model.StickerCatalogPage
+import com.aim.core.model.StickerCategory
 import com.aim.core.model.StickerFavorite
 import com.aim.core.model.StickerPack
 import com.aim.core.model.StickerRecent
+import com.aim.core.model.StickerSort
 import com.aim.core.storage.SettingsStore
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.Dispatchers
@@ -112,6 +115,51 @@ class StickerRepository @Inject constructor(
     suspend fun listPacks(category: String = ""): List<StickerPack> {
         val data = post("/sticker/packs", JSONObject().put("category", category))
         return parsePacks(data.optJSONArray("packs"))
+    }
+
+    /**
+     * 表情市场列表：分类 / 关键词 / 推荐·热门·最新 / 服务端分页。
+     * 分类导航与总数都由服务端返回，客户端不再维护自己的分类表。
+     */
+    suspend fun marketPacks(
+        category: String = "",
+        keyword: String = "",
+        sort: StickerSort = StickerSort.Recommend,
+        page: Int = 1,
+        pageSize: Int = 20,
+    ): StickerCatalogPage {
+        val body = JSONObject()
+            .put("category", category)
+            .put("keyword", keyword)
+            .put("sort", sort.wire)
+            .put("page", page)
+            .put("pageSize", pageSize)
+        val data = post("/sticker/packs", body)
+        val categories = buildList {
+            data.optJSONArray("categoryCounts")?.let { arr ->
+                for (i in 0 until arr.length()) {
+                    val o = arr.optJSONObject(i) ?: continue
+                    val key = o.optString("key")
+                    if (key.isNotBlank()) add(StickerCategory(key, o.optInt("count")))
+                }
+            }
+            if (isEmpty()) {
+                data.optJSONArray("categories")?.let { arr ->
+                    for (i in 0 until arr.length()) {
+                        val key = arr.optString(i)
+                        if (key.isNotBlank()) add(StickerCategory(key))
+                    }
+                }
+            }
+        }
+        return StickerCatalogPage(
+            packs = parsePacks(data.optJSONArray("packs")),
+            categories = categories,
+            total = data.optInt("total"),
+            page = data.optInt("page", page),
+            pageSize = data.optInt("pageSize", pageSize),
+            hasMore = data.optBoolean("hasMore"),
+        )
     }
 
     suspend fun installedPacks(): List<StickerPack> {
@@ -483,15 +531,55 @@ class StickerRepository @Inject constructor(
      * offline (and keeps animating, since originals are stored instead of flattened thumbnails).
      * Returns the number of files fetched; failures are skipped, never thrown.
      */
-    suspend fun ensurePackDownloaded(pack: StickerPack, limit: Int = 300): Int = withContext(Dispatchers.IO) {
+    suspend fun ensurePackDownloaded(
+        pack: StickerPack,
+        limit: Int = 300,
+        onProgress: ((done: Int, total: Int) -> Unit)? = null,
+    ): Int = withContext(Dispatchers.IO) {
+        val targets = pack.stickers.filter { it.assetID.isNotBlank() }.take(limit)
+        val total = targets.size
+        if (total == 0) return@withContext 0
         var fetched = 0
-        pack.stickers.take(limit).forEach { asset ->
-            if (asset.assetID.isBlank()) return@forEach
+        targets.forEachIndexed { index, asset ->
             val ok = runCatching { cachedAsset(asset.assetID, asset.format, thumbnail = false, expectedSha256 = asset.sha256) }
             if (ok.isSuccess) fetched++
+            // 进度按「已处理 / 总数」回调，已缓存的文件同样计入，保证进度条真实推进且不会回退。
+            onProgress?.invoke(index + 1, total)
         }
         fetched
     }
+
+    /** 单个表情包在本地占用的字节数（原图 + 缩略图）。 */
+    suspend fun packCacheBytes(pack: StickerPack): Long = withContext(Dispatchers.IO) {
+        val (_, dir) = accountCacheDir()
+        val prefixes = packCachePrefixes(pack)
+        dir.listFiles()
+            ?.filter { it.isFile && prefixes.any { p -> it.name.startsWith("$p.") } }
+            ?.sumOf { it.length() } ?: 0L
+    }
+
+    /**
+     * 只删除这个表情包的本地缓存文件。
+     * 官方资源本身不会被删除（对象存储里的资源与历史消息引用都保持有效），
+     * 历史消息再次打开时会按 assetID 重新下载。
+     */
+    suspend fun clearPackCache(pack: StickerPack) = withContext(Dispatchers.IO) {
+        val (_, dir) = accountCacheDir()
+        val prefixes = packCachePrefixes(pack)
+        dir.listFiles()
+            ?.filter { it.isFile && prefixes.any { p -> it.name.startsWith("$p.") } }
+            ?.forEach { it.delete() }
+        pack.stickers.forEach { asset ->
+            urlCache.remove("${asset.assetID}|false")
+            urlCache.remove("${asset.assetID}|true")
+        }
+        Unit
+    }
+
+    private fun packCachePrefixes(pack: StickerPack): List<String> =
+        pack.stickers.filter { it.assetID.isNotBlank() }
+            .flatMap { listOf(safeName(it.assetID), "${safeName(it.assetID)}_thumb") }
+            .distinct()
 
     /** True when this asset already has a usable local original (used for offline-first rendering). */
     suspend fun hasLocalOriginal(assetID: String, format: String): Boolean = withContext(Dispatchers.IO) {

@@ -131,6 +131,12 @@ data class StickerPack(
     val updatedAt: String = "",
     val installed: Boolean = false,
     val sortOrder: Int = 0,
+    /** 市场运营字段：官方精选标记（服务端 im_sticker_pack.featured）。 */
+    val featured: Boolean = false,
+    /** 真实下载量（服务端首次安装累加，用于「热门」展示）。 */
+    val downloadCount: Long = 0,
+    /** 本用户安装时间（ISO8601，未安装为空）。 */
+    val installedAt: String = "",
     val stickers: List<StickerAsset> = emptyList(),
 ) {
     fun toJson(): JSONObject {
@@ -157,6 +163,9 @@ data class StickerPack(
             .put("updatedAt", updatedAt)
             .put("installed", installed)
             .put("sortOrder", sortOrder)
+            .put("featured", featured)
+            .put("downloadCount", downloadCount)
+            .put("installedAt", installedAt)
             .put("stickers", stickersArr)
     }
 
@@ -182,6 +191,9 @@ data class StickerPack(
             updatedAt = o.optString("updatedAt"),
             installed = o.optBoolean("installed"),
             sortOrder = o.optInt("sortOrder"),
+            featured = o.optBoolean("featured"),
+            downloadCount = o.optLong("downloadCount"),
+            installedAt = o.optString("installedAt"),
             stickers = o.optJSONArray("stickers")?.let { arr ->
                 (0 until arr.length()).mapNotNull { i -> arr.optJSONObject(i)?.let(StickerAsset::fromJson) }
             }.orEmpty(),
