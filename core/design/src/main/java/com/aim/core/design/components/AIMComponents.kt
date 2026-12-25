@@ -2,6 +2,7 @@ package com.aim.core.design.components
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.awaitEachGesture
@@ -20,6 +21,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -493,6 +495,38 @@ fun AimBadge(count: Int, muted: Boolean = false, modifier: Modifier = Modifier) 
             maxLines = 1,
             softWrap = false,
         )
+    }
+}
+
+/**
+ * 头像 + 右上角未读角标（微信式）：角标压在头像右上角，略微外溢。
+ * - [badgeCount] <= 0 不显示角标；
+ * - [badgeDotOnly] 为 true 时（免打扰会话、手动标为未读）只显示小红点，不显示数字。
+ */
+@Composable
+fun AimAvatarBadge(
+    badgeCount: Int,
+    modifier: Modifier = Modifier,
+    badgeDotOnly: Boolean = false,
+    avatar: @Composable () -> Unit,
+) {
+    Box(modifier = modifier) {
+        avatar()
+        if (badgeCount > 0) {
+            AimBadge(
+                count = badgeCount,
+                muted = badgeDotOnly,
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    // 小红点比数字角标小，偏移收一点才能贴住头像边缘
+                    .offset(
+                        x = if (badgeDotOnly) 2.dp else 4.dp,
+                        y = if (badgeDotOnly) (-2).dp else (-3).dp,
+                    )
+                    // 红点压在头像上，加一圈白色描边保证在深色头像上也看得清
+                    .then(if (badgeDotOnly) Modifier.border(1.5.dp, Color.White, CircleShape) else Modifier),
+            )
+        }
     }
 }
 

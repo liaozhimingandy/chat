@@ -72,7 +72,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.aim.core.common.AimFormat
 import com.aim.core.common.NetworkStatus
 import com.aim.core.design.components.AimAvatar
-import com.aim.core.design.components.AimBadge
+import com.aim.core.design.components.AimAvatarBadge
 import com.aim.core.design.components.AimCenteredTopBar
 import com.aim.core.design.components.AimConfirmDialog
 import com.aim.core.design.components.AimEmptyState
@@ -657,23 +657,33 @@ private fun ConversationRow(
     ) {
         // 群名可以留空（未设置），列表里运行时回退成「群聊」，不把人数写进名称
         val displayTitle = item.title.ifBlank { if (item.isGroup) "群聊" else "用户" }
-        if (item.isSystem) {
-            Box(
-                Modifier.size(50.dp).clip(CircleShape).background(MaterialTheme.colorScheme.primaryContainer),
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(
-                    Icons.Rounded.Devices,
-                    contentDescription = "系统通知",
-                    tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                    modifier = Modifier.size(26.dp),
-                )
+        // 未读角标微信式压在头像右上角：普通会话显示数字（>99 为 99+），
+        // 免打扰会话/手动标为未读只显示一个小红点，不显示数字。
+        val badgeCount = if (item.manualUnread && item.unreadCount == 0) 1 else item.unreadCount
+        val badgeDotOnly = item.muted || (item.manualUnread && item.unreadCount == 0)
+        AimAvatarBadge(
+            badgeCount = badgeCount,
+            modifier = Modifier.size(50.dp),
+            badgeDotOnly = badgeDotOnly,
+        ) {
+            if (item.isSystem) {
+                Box(
+                    Modifier.size(50.dp).clip(CircleShape).background(MaterialTheme.colorScheme.primaryContainer),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        Icons.Rounded.Devices,
+                        contentDescription = "系统通知",
+                        tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                        modifier = Modifier.size(26.dp),
+                    )
+                }
+            } else if (item.isGroup) {
+                // 群头像用成员前 4 人的头像拼图（微信式）；成员还没拉到就先显示「群聊」图标
+                AimGroupAvatarGrid(members = groupAvatars, size = 50.dp)
+            } else {
+                AimAvatar(name = displayTitle, url = item.faceURL, size = 50.dp)
             }
-        } else if (item.isGroup) {
-            // 群头像用成员前 4 人的头像拼图（微信式）；成员还没拉到就先显示「群聊」图标
-            AimGroupAvatarGrid(members = groupAvatars, size = 50.dp)
-        } else {
-            AimAvatar(name = displayTitle, url = item.faceURL, size = 50.dp)
         }
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
@@ -721,14 +731,7 @@ private fun ConversationRow(
                 )
                 if (item.muted) {
                     Icon(Icons.Rounded.NotificationsOff, contentDescription = "免打扰", tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(15.dp))
-                    Spacer(Modifier.width(4.dp))
                 }
-                // 手动标为未读时用红点表示；免打扰会话按微信只显示小红点不显示数字
-                val dotOnly = item.muted || (item.manualUnread && item.unreadCount == 0)
-                AimBadge(
-                    count = if (item.manualUnread && item.unreadCount == 0) 1 else item.unreadCount,
-                    muted = dotOnly,
-                )
             }
         }
     }
