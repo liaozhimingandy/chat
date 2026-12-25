@@ -1126,9 +1126,25 @@ class CallRepository @Inject constructor(
     fun describeError(e: Throwable): String {
         val mapped = sdk.mapError(e)
         val message = mapped.message.takeIf { it.isNotBlank() } ?: "通话操作失败，请稍后重试"
+        val api = sdk.currentApiUrl()
+        // 网络层直抛的系统错误（no route to host / ENETUNREACH / software caused connection abort）
+        // 直接把 socket 地址糊在脸上，用户看不出是"这台服务器我现在到不了"。
+        val unreachable = listOf(
+            "no route to host", "network is unreachable", "ENETUNREACH", "EHOSTUNREACH",
+            "failed to connect", "software caused connection abort",
+        ).any { message.contains(it, ignoreCase = true) }
+        if (unreachable) {
+            return if (api.isNotBlank() && com.aim.core.storage.EndpointHealer.isPrivateHost(api)) {
+                // 服务端跑在局域网里（例如 api 域名解析到 192.168.x.x），离开这个局域网就必然连不上。
+                "当前网络访问不到服务器：$api 是内网地址，只有和服务器在同一局域网时才能用。"
+            } else if (api.isNotBlank()) {
+                "当前网络连不上服务器（$api），请检查网络后重试。"
+            } else {
+                "当前网络连不上服务器，请检查网络后重试。"
+            }
+        }
         // 只有当端上用的不是官方域名（例如历史包遗留的 http://192.168.x.x:1000x）时才把地址带出来，
         // 否则“请求超时”会被误读成“客户端还在请求某个内网 IP”。
-        val api = sdk.currentApiUrl()
         val customEndpoint = api.isNotBlank() && !api.contains("alsoapp.com")
         return if (customEndpoint) "$message（当前接口：$api，非官方域名）" else message
     }

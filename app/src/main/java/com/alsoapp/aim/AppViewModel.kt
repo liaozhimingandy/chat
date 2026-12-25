@@ -68,8 +68,13 @@ class AppViewModel @Inject constructor(
      * 只做一次收敛并写回本地：之后用户在测试包里手动填的地址不会被反复覆盖。
      */
     private suspend fun normalizeEndpoints() {
-        if (BuildConfig.AIM_ALLOW_ENDPOINT_EDIT) return
         val current = settings.serverConfigOnce()
+        if (BuildConfig.AIM_ALLOW_ENDPOINT_EDIT) {
+            // 测试包保留端内改地址的能力，但如果填的内网地址现在连不上（例如已经离开局域网），
+            // 就直接回落到官方域名，否则会一直 no route to host。
+            runCatching { com.aim.core.storage.EndpointHealer.heal(settings, current) }
+            return
+        }
         val fixed = current.copy(
             apiUrl = officialOr(current.apiUrl, SettingsStore.DEFAULT_API),
             wsUrl = officialOr(current.wsUrl, SettingsStore.DEFAULT_WS),

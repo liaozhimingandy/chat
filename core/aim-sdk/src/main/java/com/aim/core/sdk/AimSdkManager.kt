@@ -20,6 +20,7 @@ import com.aim.core.sdk.event.AimSdkEventAdapter
 import com.aim.core.sdk.event.AimUserListener
 import com.aim.core.storage.AimSdkStorageConfig
 import com.aim.core.storage.DeviceIdProvider
+import com.aim.core.storage.EndpointHealer
 import com.aim.core.storage.JwtUtils
 import com.aim.core.storage.SettingsStore
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -194,7 +195,10 @@ class AimSdkManager @Inject constructor(
     }
 
     /** 调用方必须已持有 [clientMutex]。 */
-    private suspend fun ensureClientLocked(cfg: ServerConfig): AIMClient {
+    private suspend fun ensureClientLocked(cfg0: ServerConfig): AIMClient {
+        // 离开局域网后，持久化的内网地址会直接 no route to host；建客户端前先做一次可达性自愈，
+        // 避免登录/发起通话一开始就打在一台当前网络到不了的服务器上。
+        val cfg = runCatching { EndpointHealer.heal(settingsStore, cfg0) }.getOrDefault(cfg0)
         client?.takeIf { clientConfig == cfg }?.let { return it }
         if (client != null) {
             // 服务地址变更：旧客户端仍绑定旧地址，必须释放后重建，否则登录后长连接会连到旧服务器。
