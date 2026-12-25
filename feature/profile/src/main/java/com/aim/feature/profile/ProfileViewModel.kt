@@ -236,6 +236,27 @@ class ProfileViewModel @Inject constructor(
         val uploaded = mediaRepo.upload(uri).getOrThrow()
         auth.updateProfile(current.user.nickname.ifBlank { current.user.userID }, uploaded.url)
     }
+
+    /**
+     * 上传微信式头像预览页裁剪出来的图片。
+     *
+     * [file] 是裁剪+压缩后的本地 JPEG（缓存目录），上传成功后立即删除，
+     * 只把服务端返回的 URL 写进个人资料。
+     */
+    fun uploadAvatarImage(file: java.io.File) = runOp("头像已更新") {
+        val current = auth.state.value as? SessionState.SignedIn
+            ?: return@runOp Result.failure(AimError(AimError.AUTH, "未登录"))
+        try {
+            val uploaded = mediaRepo.uploadImageFile(
+                file = file,
+                name = "avatar_${System.currentTimeMillis()}.jpg",
+                mime = "image/jpeg",
+            ).getOrThrow()
+            auth.updateProfile(current.user.nickname.ifBlank { current.user.userID }, uploaded.url)
+        } finally {
+            runCatching { file.delete() }
+        }
+    }
     fun updateServerConfig(api: String, ws: String, broker: String) {
         viewModelScope.launch {
             notice.value = null; error.value = null

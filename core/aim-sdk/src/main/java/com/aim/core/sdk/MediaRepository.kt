@@ -43,6 +43,27 @@ class MediaRepository @Inject constructor(
         }
     }
 
+    /**
+     * 上传本地已经处理好的图片（例如头像裁剪结果）。
+     *
+     * 与 [upload] 的区别：文件名与类型由调用方给定，不经 ContentResolver 查询，
+     * 避免缓存文件被当成 `file` + `application/octet-stream` 上传。
+     */
+    suspend fun uploadImageFile(file: File, name: String, mime: String = "image/jpeg"): Result<UploadedMedia> = runCatching {
+        if (sdk.currentUserID().isBlank()) throw AimError(AimError.AUTH, "未登录")
+        if (!file.exists() || file.length() <= 0L) throw AimError(1001, "图片为空")
+        if (file.length() > MAX_FILE_BYTES) throw AimError(400, "文件不能超过 50MB")
+        val size = file.length()
+        val result = sdk.ensureClient().im.uploadFile(file.absolutePath, name, mime)
+        if (result.url.isBlank()) throw AimError(0, "SDK 上传结果缺少 URL", "upload")
+        UploadedMedia(
+            url = result.url,
+            name = result.name.ifBlank { name },
+            size = if (result.size > 0) result.size else size,
+            mime = result.contentType.ifBlank { mime },
+        )
+    }
+
     /** 后台下载收到的文件到 App 外部下载目录；复用 App 内置根证书，兼容私有 CA 的 HTTPS。 */
     fun enqueueSystemDownload(url: String, fileName: String, mime: String): Long {
         if (url.isBlank()) throw AimError(1001, "文件地址为空")

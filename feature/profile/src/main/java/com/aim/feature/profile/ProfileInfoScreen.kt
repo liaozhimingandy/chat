@@ -13,7 +13,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -22,12 +21,10 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.QrCode2
 import androidx.compose.material.icons.rounded.Sync
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -38,13 +35,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
-import coil.compose.AsyncImage
 import com.aim.core.design.components.AimAvatar
 import com.aim.core.design.components.AimBannerTone
 import com.aim.core.design.components.AimInfoBanner
@@ -53,7 +48,6 @@ import com.aim.core.design.components.AimSecondaryButton
 import com.aim.core.design.components.AimSectionCard
 import com.aim.core.design.components.AimTextField
 import com.aim.core.design.components.AimTopBar
-import com.aim.core.design.theme.AimShapes
 import com.aim.core.sdk.SessionState
 
 @Composable
@@ -235,37 +229,15 @@ fun ProfileInfoScreen(
     }
 
     pendingAvatar?.let { uri ->
-        AlertDialog(
-            onDismissRequest = { pendingAvatar = null },
-            title = { Text("头像预览") },
-            text = {
-                Column(
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    AsyncImage(
-                        model = uri,
-                        contentDescription = "新头像预览",
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier.size(148.dp).clip(CircleShape),
-                    )
-                    Spacer(Modifier.height(12.dp))
-                    Text(
-                        "确认后才会替换当前头像",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
+        // 微信式：全屏黑底 + 圆形取景框，拖动/双指缩放后点「使用」才上传
+        AvatarCropDialog(
+            uri = uri,
+            busy = s.busy,
+            onDismiss = { pendingAvatar = null },
+            onConfirm = { file ->
+                pendingAvatar = null
+                viewModel.uploadAvatarImage(file)
             },
-            confirmButton = {
-                TextButton(onClick = {
-                    val picked = uri
-                    pendingAvatar = null
-                    viewModel.uploadAvatar(picked)
-                }) { Text("使用") }
-            },
-            dismissButton = { TextButton(onClick = { pendingAvatar = null }) { Text("取消") } },
-            shape = AimShapes.lg,
         )
     }
 }
