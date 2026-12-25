@@ -50,20 +50,46 @@ class EndpointHealerTest {
     @Test
     fun lanAddressStillReachable_isKept() {
         // 还在局域网联调：内网地址可达，保持用户手里的配置。
-        assertNull(EndpointHealer.decide(lan) { it == lan.apiUrl })
+        val lanNginx = ServerConfig(
+            apiUrl = "http://192.168.0.105:8843",
+            wsUrl = "ws://192.168.0.105:8843",
+            brokerUrl = "http://192.168.0.105:8843",
+        )
+        assertNull(EndpointHealer.decide(lanNginx) { it == lanNginx.apiUrl })
+    }
+
+    @Test
+    fun directBackendPort_isAlwaysRejected() {
+        // 直连后端 10002 会绕过 nginx：即使端口当前可达也要回落官方域名。
+        assertEquals(official, EndpointHealer.decide(lan) { true })
+        assertTrue(EndpointHealer.isDirectBackendPort("http://192.168.0.105:10002"))
+        assertTrue(EndpointHealer.isDirectBackendPort("ws://192.168.0.105:10001"))
+        assertTrue(EndpointHealer.isDirectBackendPort("http://192.168.0.105:10005"))
+        assertFalse(EndpointHealer.isDirectBackendPort("https://api.aim.alsoapp.com"))
+        assertFalse(EndpointHealer.isDirectBackendPort("https://api.aim.alsoapp.com:8443"))
     }
 
     @Test
     fun lanAddressUnreachable_fallsBackToOfficial() {
         // 离开局域网：内网地址 no route to host，官方域名可达 → 回落。
-        val fallback = EndpointHealer.decide(lan) { it == official.apiUrl }
+        val lanNginx = ServerConfig(
+            apiUrl = "http://192.168.0.105:8843",
+            wsUrl = "ws://192.168.0.105:8843",
+            brokerUrl = "http://192.168.0.105:8843",
+        )
+        val fallback = EndpointHealer.decide(lanNginx) { it == official.apiUrl }
         assertEquals(official, fallback)
     }
 
     @Test
     fun bothUnreachable_keepsCurrentConfig() {
-        // 整体离线：官方也连不上时不要偷偷改掉用户填的地址。
-        assertNull(EndpointHealer.decide(lan) { false })
+        // 整体离线：非直连端口的自定义地址在官方也连不上时保持原样，不偷偷改。
+        val lanNginx = ServerConfig(
+            apiUrl = "http://192.168.0.105:8843",
+            wsUrl = "ws://192.168.0.105:8843",
+            brokerUrl = "http://192.168.0.105:8843",
+        )
+        assertNull(EndpointHealer.decide(lanNginx) { false })
     }
 
     @Test

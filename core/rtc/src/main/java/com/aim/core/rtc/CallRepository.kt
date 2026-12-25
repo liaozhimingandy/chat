@@ -1134,13 +1134,14 @@ class CallRepository @Inject constructor(
             "failed to connect", "software caused connection abort",
         ).any { message.contains(it, ignoreCase = true) }
         if (unreachable) {
-            return if (api.isNotBlank() && com.aim.core.storage.EndpointHealer.isPrivateHost(api)) {
+            return when {
                 // 服务端跑在局域网里（例如 api 域名解析到 192.168.x.x），离开这个局域网就必然连不上。
-                "当前网络访问不到服务器：$api 是内网地址，只有和服务器在同一局域网时才能用。"
-            } else if (api.isNotBlank()) {
-                "当前网络连不上服务器（$api），请检查网络后重试。"
-            } else {
-                "当前网络连不上服务器，请检查网络后重试。"
+                api.isNotBlank() && com.aim.core.storage.EndpointHealer.isPrivateHost(api) ->
+                    "当前网络访问不到服务器：$api 是内网地址，只有和服务器在同一局域网时才能用。"
+                // 走的是官方 https 域名却连不上：多半是服务端只有内网入口。
+                api.isNotBlank() ->
+                    "当前网络连不上服务器（$api）。如果服务部署在内网，需要先把入口发布到公网才能在外网访问。"
+                else -> "当前网络连不上服务器，请检查网络后重试。"
             }
         }
         // 只有当端上用的不是官方域名（例如历史包遗留的 http://192.168.x.x:1000x）时才把地址带出来，

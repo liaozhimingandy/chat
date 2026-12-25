@@ -27,6 +27,12 @@ object EndpointHealer {
     /** 同一地址的探测结果缓存时长，避免每次建客户端都探一次。 */
     private const val PROBE_CACHE_MS = 30_000L
 
+    /**
+     * AIM 内部服务端口：这些端口只在 docker 网络里给 nginx 用。
+     * 端上直连它们会绕过 nginx 的 Host 分流与 TLS，外网也一定不可达，所以持久化里出现就直接判为非法。
+     */
+    private val BACKEND_PORTS = setOf(10001, 10002, 10005, 7880, 7881, 7882, 9000, 9001)
+
     private val officialConfig = ServerConfig(
         apiUrl = SettingsStore.DEFAULT_API,
         wsUrl = SettingsStore.DEFAULT_WS,
@@ -52,10 +58,16 @@ object EndpointHealer {
      */
     fun decide(current: ServerConfig, reachable: (String) -> Boolean): ServerConfig? {
         if (isOfficialHost(current.apiUrl)) return null
+        // 直连后端端口（http://192.168.x.x:10002 这种）：绕过了 nginx 的 TLS 与域名入口，
+        // 无论当前是否可达都不该留在端上——正式链路只有 https 域名这一条。
+        if (isDirectBackendPort(current.apiUrl)) return officialConfig
         if (reachable(current.apiUrl)) return null
         if (!reachable(officialConfig.apiUrl)) return null
         return officialConfig
     }
+
+    /** 是否是 AIM 内部服务端口（10001/10002/10005/788x/900x）：端上不应直连。 */
+    fun isDirectBackendPort(url: String): Boolean = portOf(url) in BACKEND_PORTS
 
     /** 官方域名（alsoapp.com / *.alsoapp.com）判定。 */
     fun isOfficialHost(url: String): Boolean {
