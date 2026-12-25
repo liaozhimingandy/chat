@@ -247,11 +247,8 @@ class ProfileViewModel @Inject constructor(
         val current = auth.state.value as? SessionState.SignedIn
             ?: return@runOp Result.failure(AimError(AimError.AUTH, "未登录"))
         try {
-            val uploaded = mediaRepo.uploadImageFile(
-                file = file,
-                name = "avatar_${System.currentTimeMillis()}.jpg",
-                mime = "image/jpeg",
-            ).getOrThrow()
+            // 头像走服务端专用接口：对象以 group_name=avatar 永久保留，不参与聊天媒体按天清理。
+            val uploaded = mediaRepo.uploadAvatarImage(file = file, mime = "image/jpeg").getOrThrow()
             auth.updateProfile(current.user.nickname.ifBlank { current.user.userID }, uploaded.url)
         } finally {
             runCatching { file.delete() }

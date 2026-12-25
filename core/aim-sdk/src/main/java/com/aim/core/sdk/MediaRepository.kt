@@ -18,6 +18,8 @@ import javax.inject.Singleton
 @Singleton
 class MediaRepository @Inject constructor(
     private val sdk: AimSdkManager,
+    private val auth: AuthRepository,
+    private val authApi: AimAuthApi,
     @ApplicationContext private val context: Context,
 ) {
     suspend fun upload(uri: Uri): Result<UploadedMedia> = runCatching {
@@ -61,6 +63,32 @@ class MediaRepository @Inject constructor(
             name = result.name.ifBlank { name },
             size = if (result.size > 0) result.size else size,
             mime = result.contentType.ifBlank { mime },
+        )
+    }
+
+    /**
+     * 上传头像图片（裁剪后的本地 JPEG）。
+     *
+     * 与 [uploadImageFile] 的差别只有落库分组：头像走服务端 `/object/avatar_upload`，
+     * 对象以 `group_name = 'avatar'` 永久保留；通用上传的对象会跟聊天媒体一起按天过期。
+     */
+    suspend fun uploadAvatarImage(file: File, mime: String = "image/jpeg"): Result<UploadedMedia> = runCatching {
+        if (sdk.currentUserID().isBlank()) throw AimError(AimError.AUTH, "未登录")
+        if (!file.exists() || file.length() <= 0L) throw AimError(1001, "图片为空")
+        val bytes = file.readBytes()
+        if (bytes.size > MAX_AVATAR_BYTES) throw AimError(400, "头像图片不能超过 2MB")
+        val apiUrl = sdk.currentApiUrl()
+        if (apiUrl.isBlank()) throw AimError(0, "服务地址未就绪，请稍后重试", "upload")
+        val token = (auth.state.value as? SessionState.SignedIn)?.session?.token.orEmpty()
+        if (token.isBlank()) throw AimError(AimError.AUTH, "登录状态已失效，请重新登录")
+        val data = authApi.uploadAvatar(apiUrl = apiUrl, accessToken = token, image = bytes, contentType = mime)
+        val url = data.optString("url")
+        if (url.isBlank()) throw AimError(0, "头像上传结果缺少 URL", "upload")
+        UploadedMedia(
+            url = url,
+            name = data.optString("name").ifBlank { file.name },
+            size = data.optLong("size", bytes.size.toLong()).let { if (it > 0) it else bytes.size.toLong() },
+            mime = data.optString("contentType").ifBlank { mime },
         )
     }
 
@@ -129,5 +157,7 @@ class MediaRepository @Inject constructor(
 
     private companion object {
         const val MAX_FILE_BYTES = 50L * 1024L * 1024L
+        /** 与服务端 `/object/avatar_upload` 的限制保持一致。 */
+        const val MAX_AVATAR_BYTES = 2 * 1024 * 1024
     }
 }

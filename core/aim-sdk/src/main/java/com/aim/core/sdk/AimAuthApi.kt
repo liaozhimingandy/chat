@@ -181,6 +181,26 @@ class AimAuthApi @Inject constructor(
             request(endpoint(apiUrl, "/auth/settings"), "POST", body, bearer = accessToken)
         }
 
+    /**
+     * 上传头像（AIM Server 的 `/object/avatar_upload`）。
+     *
+     * 走服务端代理上传而不是 SDK 的 `im.uploadFile`：服务端会给头像单独打分组
+     * `group_name = 'avatar'`，该分组的对象永久保留、不参与按天清理。
+     * 图片按 base64 放在 JSON 里（裁剪后 640px 方形 JPEG 通常 30~120KB），
+     * 省掉两端各自实现 multipart 直传 S3 的复杂度；服务端限制 2MB 并校验文件头。
+     */
+    suspend fun uploadAvatar(
+        apiUrl: String,
+        accessToken: String,
+        image: ByteArray,
+        contentType: String = "image/jpeg",
+    ): JSONObject = withContext(Dispatchers.IO) {
+        val body = JSONObject()
+            .put("contentType", contentType)
+            .put("data", android.util.Base64.encodeToString(image, android.util.Base64.NO_WRAP))
+        request(endpoint(apiUrl, "/object/avatar_upload"), "POST", body, bearer = accessToken)
+    }
+
     private fun endpoint(apiUrl: String, path: String): String = apiUrl.trimEnd('/') + path
 
     private fun request(url: String, method: String, body: JSONObject?, bearer: String?): JSONObject {
