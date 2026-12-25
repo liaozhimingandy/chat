@@ -18,8 +18,11 @@ import com.aim.core.storage.SessionVault
 import com.aim.core.storage.SettingsStore
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -65,6 +68,9 @@ class AuthRepository @Inject constructor(
 
     /** 同一时刻只允许一个刷新请求，避免 TOKEN_EXPIRED 事件风暴把 Refresh Token 轮换用旧。 */
     private val refreshMutex = Mutex()
+
+    /** 后台周期续期任务：登录后常驻，登出 / 被踢 / 会话失效时取消（对齐 iOS 的 token refresh loop）。 */
+    private var tokenRefreshJob: Job? = null
 
     /** Token 失效自动恢复的频次保护：窗口内最多恢复 [MAX_TOKEN_RECOVER] 次。 */
     private var tokenRecoverCount = 0
@@ -273,6 +279,65 @@ class AuthRepository @Inject constructor(
         }.getOrDefault(session)
     }
 
+    /**
+     * 启动后台周期续期（对齐 iOS：每 60 秒检查一次，剩余不足 2 分钟就主动刷新）。
+     *
+     * 只有冷启动与 TOKEN_EXPIRED 两条续期路径时，Access Token 两小时一到、恰好又发生
+     * 断线重连，SDK 会先判定过期并登出再靠恢复重建会话，用户能感知到一次闪断。
+     * 这里提前续期把这种情况消掉；续期失败不改变登录态，仍由 TOKEN_EXPIRED 兜底。
+     */
+    private fun ensureTokenRefreshLoop() {
+        if (tokenRefreshJob?.isActive == true) return
+        tokenRefreshJob = scope.launch {
+            while (isActive) {
+                delay(TOKEN_REFRESH_CHECK_INTERVAL_MS)
+                runCatching { refreshTokenIfExpiringSoon() }
+                    .onFailure { android.util.Log.w("AuthRepo", "periodic token refresh failed msg=${it.message}") }
+            }
+        }
+    }
+
+    private fun stopTokenRefreshLoop() {
+        tokenRefreshJob?.cancel()
+        tokenRefreshJob = null
+    }
+
+    /**
+     * 剩余有效期不足 [TOKEN_REFRESH_AHEAD_MS] 时用 Refresh Token 换新令牌。
+     * 与 [onTokenExpired] 共用 [refreshMutex]：恢复流程已经在跑就跳过，避免同一个 Refresh Token 被并发轮换。
+     */
+    private suspend fun refreshTokenIfExpiringSoon() {
+        val current = _state.value as? SessionState.SignedIn ?: return
+        if (!NetworkStatus.online.value) return
+        val saved = vault.sessions().firstOrNull { it.userID == current.user.userID } ?: return
+        if (saved.expiresAt <= 0L) return
+        if (saved.expiresAt - System.currentTimeMillis() > TOKEN_REFRESH_AHEAD_MS) return
+        if (saved.refreshToken.isBlank()) return
+        if (!refreshMutex.tryLock()) return
+        try {
+            val epoch = sessionEpoch.get()
+            val tokens = refreshTokenWithRetry(saved.refreshToken, saved.deviceId.ifBlank { device.deviceId() })
+            // 刷新期间会话被登出 / 被踢 / 恢复流程接管：这次结果作废，不能写回旧会话。
+            if (sessionEpoch.get() != epoch) return
+            val renewed = saved.copy(
+                token = tokens.accessToken,
+                refreshToken = tokens.refreshToken.ifBlank { saved.refreshToken },
+                expiresAt = JwtUtils.expiresAt(tokens.accessToken),
+                deviceId = tokens.deviceID.ifBlank { saved.deviceId },
+            )
+            // 只更新会话记录，不改「最后在主页运行的账号」指针。
+            vault.upsert(renewed, makeActive = false)
+            sdk.setToken(renewed.token, renewed.expiresAt)
+            val latest = _state.value as? SessionState.SignedIn
+            if (latest != null && latest.user.userID == renewed.userID) {
+                _state.value = latest.copy(session = renewed)
+            }
+            android.util.Log.i("AuthRepo", "periodic token refreshed uid=${renewed.userID} exp=${renewed.expiresAt}")
+        } finally {
+            refreshMutex.unlock()
+        }
+    }
+
     suspend fun loginWithBroker(userID: String, nickname: String, register: Boolean = false): Result<Unit> = runCatching {
         val uid = userID.trim()
         if (uid.isBlank()) throw AimError(1001, "请输入账号（用户ID）")
@@ -341,6 +406,8 @@ class AuthRepository @Inject constructor(
         settingsSyncedUserID = ""
         lastSyncedSettingsAt = -1L
         _state.value = SessionState.SignedIn(user, session)
+        // 登录成功后常驻后台续期，避免 Access Token 到点后因断线重连闪断一次。
+        ensureTokenRefreshLoop()
         // 登录流程不等待设置同步；后台拉取云端配置或上传本机配置。
         scope.launch { runCatching { ensureSettingsSynced() } }
         if (fetched == null && NetworkStatus.online.value) {
@@ -581,6 +648,7 @@ class AuthRepository @Inject constructor(
 
     suspend fun logout() {
         sessionEpoch.incrementAndGet()
+        stopTokenRefreshLoop()
         try {
             sdk.logout()
         } finally {
@@ -698,6 +766,7 @@ class AuthRepository @Inject constructor(
     private suspend fun onKickedOffline() {
         val current = _state.value as? SessionState.SignedIn ?: return
         sessionEpoch.incrementAndGet()
+        stopTokenRefreshLoop()
         settingsSyncedUserID = ""
         lastSyncedSettingsAt = -1L
         runCatching { sdk.logout() }
@@ -787,6 +856,7 @@ class AuthRepository @Inject constructor(
     /** 当前会话已不可恢复：丢弃失效的 SDK 客户端并回到登录页（绝不清理本地聊天数据库）。 */
     private suspend fun abandonSession(uid: String, message: String, keepSaved: Boolean) {
         sessionEpoch.incrementAndGet()
+        stopTokenRefreshLoop()
         settingsSyncedUserID = ""
         lastSyncedSettingsAt = -1L
         runCatching { sdk.resetForRelogin() }
@@ -825,5 +895,11 @@ class AuthRepository @Inject constructor(
         /** 短时间内允许的 token 自动恢复次数：防止服务端持续拒绝时无限「恢复→失效」循环 */
         const val MAX_TOKEN_RECOVER = 3
         const val TOKEN_RECOVER_WINDOW_MS = 60_000L
+
+        /** 周期续期检查间隔（与 iOS 对齐：60 秒一次）。 */
+        const val TOKEN_REFRESH_CHECK_INTERVAL_MS = 60_000L
+
+        /** 距过期不足该时长就提前续期（Access Token 有效期 120 分钟）。 */
+        const val TOKEN_REFRESH_AHEAD_MS = 120_000L
     }
 }
