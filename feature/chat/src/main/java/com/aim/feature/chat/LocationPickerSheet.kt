@@ -9,8 +9,11 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -54,7 +57,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -122,91 +127,149 @@ fun LocationPickerSheet(
         if (provider.hasPermission()) locateNow() else requestOrLocate()
     }
 
-    // 全屏选点页（微信「发送位置」同款）：底部弹层里拖地图会被弹层自身的下拉手势抢走，
-    // 所以这里用全屏 Dialog，地图拖动才跟手。
+    // 底部弹层：默认半屏顶部对齐，顶部把手可以把面板拖到接近全屏。
+    // 不用 ModalBottomSheet 是因为它自身的下拉手势会抢走地图拖动；
+    // 这里用全屏 Dialog + 自己实现的高度状态，只有顶部把手参与拖拽。
     Dialog(
         onDismissRequest = onDismiss,
         properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false),
     ) {
-        Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.surface) {
-            Column(Modifier.fillMaxSize()) {
-                Row(
-                    Modifier.fillMaxWidth().padding(start = 4.dp, end = 12.dp, top = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    IconButton(onClick = onDismiss) {
-                        Icon(Icons.Rounded.Close, contentDescription = "关闭")
+        BoxWithConstraints(Modifier.fillMaxSize()) {
+            val minSheet = maxHeight * 0.55f
+            val maxSheet = maxHeight * 0.95f
+            var sheetHeight by remember { mutableStateOf(minSheet) }
+            val density = LocalDensity.current
+
+            // 点遮罩关闭（面板内部点击不会穿透到这里，因为 Surface 自己会消费事件）
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .background(androidx.compose.ui.graphics.Color.Black.copy(alpha = 0.28f))
+                    .pointerInput(Unit) {
+                        detectTapGestures(onTap = { onDismiss() })
+                    },
+            )
+            Surface(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .height(sheetHeight)
+                    .clip(AimShapes.lg),
+                color = MaterialTheme.colorScheme.surface,
+            ) {
+                Column(Modifier.fillMaxSize()) {
+                    // 拖拽把手：向下拖收起到半屏，向上拖展开到最大高度
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(22.dp)
+                            .pointerInput(minSheet, maxSheet) {
+                                detectVerticalDragGestures(
+                                    onDragEnd = {
+                                        sheetHeight = if (sheetHeight > (minSheet + maxSheet) / 2f) maxSheet else minSheet
+                                    },
+                                ) { _, dragAmount ->
+                                    val delta = with(density) { dragAmount.toDp() }
+                                    val next = sheetHeight - delta
+                                    sheetHeight = when {
+                                        next < minSheet -> minSheet
+                                        next > maxSheet -> maxSheet
+                                        else -> next
+                                    }
+                                }
+                            },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Box(
+                            Modifier
+                                .size(width = 36.dp, height = 4.dp)
+                                .clip(AimShapes.lg)
+                                .background(MaterialTheme.colorScheme.outlineVariant),
+                        )
                     }
-                    Text(
-                        "发送位置",
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                }
+                    Row(
+                        Modifier.fillMaxWidth().padding(start = 4.dp, end = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        IconButton(onClick = onDismiss) {
+                            Icon(Icons.Rounded.Close, contentDescription = "关闭")
+                        }
+                        Text(
+                            "发送位置",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
 
-                Column(
-                    Modifier
-                        .weight(1f)
-                        .verticalScroll(rememberScrollState())
-                        .padding(horizontal = 16.dp)
-                        .padding(bottom = 16.dp),
-                ) {
                     when (val s = state) {
-                        LocationUiState.Idle, LocationUiState.Locating -> LocatingBlock()
-
                         is LocationUiState.Ready -> ReadyBlock(
                             fix = s.fix,
                             onRelocate = { locateNow() },
                             onSend = onSend,
+                            modifier = Modifier.weight(1f),
                         )
 
-                        LocationUiState.PermissionDenied -> HintBlock(
-                            icon = Icons.Rounded.LocationOff,
-                            title = "未获得定位权限",
-                            message = "AIM 需要定位权限才能发送当前位置。权限仅用于获取这一次的坐标，不会在后台持续定位。",
-                            primary = "授权定位" to { requestOrLocate() },
-                            secondary = "打开系统设置" to { provider.openAppSettings() },
-                        )
+                        else -> Column(
+                            Modifier
+                                .weight(1f)
+                                .verticalScroll(rememberScrollState())
+                                .padding(horizontal = 16.dp)
+                                .padding(bottom = 16.dp),
+                        ) {
+                            when (s) {
+                                LocationUiState.Idle, LocationUiState.Locating -> LocatingBlock()
 
-                        LocationUiState.PermissionDeniedForever -> HintBlock(
-                            icon = Icons.Rounded.LocationOff,
-                            title = "定位权限已被拒绝",
-                            message = "请在系统设置中打开「定位」权限（设置 → 应用 → AIM → 权限 → 位置），然后返回重试。",
-                            primary = "打开系统设置" to { provider.openAppSettings() },
-                            secondary = null,
-                        )
+                                LocationUiState.PermissionDenied -> HintBlock(
+                                    icon = Icons.Rounded.LocationOff,
+                                    title = "未获得定位权限",
+                                    message = "AIM 需要定位权限才能发送当前位置。权限仅用于获取这一次的坐标，不会在后台持续定位。",
+                                    primary = "授权定位" to { requestOrLocate() },
+                                    secondary = "打开系统设置" to { provider.openAppSettings() },
+                                )
 
-                        LocationUiState.ServiceDisabled -> HintBlock(
-                            icon = Icons.Rounded.LocationOff,
-                            title = "系统定位服务已关闭",
-                            message = "请先在系统设置中打开「位置信息」，再重试定位。",
-                            primary = "打开定位设置" to { provider.openLocationSettings() },
-                            secondary = "重试" to { locateNow() },
-                        )
+                                LocationUiState.PermissionDeniedForever -> HintBlock(
+                                    icon = Icons.Rounded.LocationOff,
+                                    title = "定位权限已被拒绝",
+                                    message = "请在系统设置中打开「定位」权限（设置 → 应用 → AIM → 权限 → 位置），然后返回重试。",
+                                    primary = "打开系统设置" to { provider.openAppSettings() },
+                                    secondary = null,
+                                )
 
-                        LocationUiState.Timeout -> HintBlock(
-                            icon = Icons.Rounded.WarningAmber,
-                            title = "定位超时",
-                            message = "暂时没有拿到位置结果。可以到窗边或室外再试一次，或稍后在网络/定位信号更好的地方重试。",
-                            primary = "重新定位" to { locateNow() },
-                            secondary = null,
-                        )
+                                LocationUiState.ServiceDisabled -> HintBlock(
+                                    icon = Icons.Rounded.LocationOff,
+                                    title = "系统定位服务已关闭",
+                                    message = "请先在系统设置中打开「位置信息」，再重试定位。",
+                                    primary = "打开定位设置" to { provider.openLocationSettings() },
+                                    secondary = "重试" to { locateNow() },
+                                )
 
-                        LocationUiState.NetworkUnavailable -> HintBlock(
-                            icon = Icons.Rounded.WarningAmber,
-                            title = "网络与信号不可用",
-                            message = "当前只有粗略定位权限且网络不可用，无法获得可用坐标。请连接网络，或允许精确定位后重试。",
-                            primary = "重新定位" to { locateNow() },
-                            secondary = "打开系统设置" to { provider.openAppSettings() },
-                        )
+                                LocationUiState.Timeout -> HintBlock(
+                                    icon = Icons.Rounded.WarningAmber,
+                                    title = "定位超时",
+                                    message = "暂时没有拿到位置结果。可以到窗边或室外再试一次，或稍后在网络/定位信号更好的地方重试。",
+                                    primary = "重新定位" to { locateNow() },
+                                    secondary = null,
+                                )
 
-                        is LocationUiState.Failed -> HintBlock(
-                            icon = Icons.Rounded.WarningAmber,
-                            title = "定位暂时不可用",
-                            message = s.message.ifBlank { "系统定位服务暂时不可用，请稍后重试。" },
-                            primary = "重新定位" to { locateNow() },
-                            secondary = null,
-                        )
+                                LocationUiState.NetworkUnavailable -> HintBlock(
+                                    icon = Icons.Rounded.WarningAmber,
+                                    title = "网络与信号不可用",
+                                    message = "当前只有粗略定位权限且网络不可用，无法获得可用坐标。请连接网络，或允许精确定位后重试。",
+                                    primary = "重新定位" to { locateNow() },
+                                    secondary = "打开系统设置" to { provider.openAppSettings() },
+                                )
+
+                                is LocationUiState.Failed -> HintBlock(
+                                    icon = Icons.Rounded.WarningAmber,
+                                    title = "定位暂时不可用",
+                                    message = s.message.ifBlank { "系统定位服务暂时不可用，请稍后重试。" },
+                                    primary = "重新定位" to { locateNow() },
+                                    secondary = null,
+                                )
+
+                                else -> Unit
+                            }
+                        }
                     }
                 }
             }
@@ -234,6 +297,7 @@ private fun ReadyBlock(
     fix: LocationFix,
     onRelocate: () -> Unit,
     onSend: (LocationFix) -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -265,7 +329,8 @@ private fun ReadyBlock(
 
     val target = picked?.toFix() ?: fix
 
-    Column(Modifier.fillMaxWidth()) {
+    // 面板高度可由用户拖拽调整，地图按剩余空间自适应，避免出现大片空白。
+    Column(modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(bottom = 16.dp)) {
         OutlinedTextField(
             value = query,
             onValueChange = { query = it },
@@ -299,7 +364,7 @@ private fun ReadyBlock(
         PickerMapView(
             latitude = anchor.first,
             longitude = anchor.second,
-            modifier = Modifier.fillMaxWidth().height(320.dp),
+            modifier = Modifier.fillMaxWidth().weight(1f),
             onCenterChanged = { gcjLat, gcjLon ->
                 anchor = gcjLat to gcjLon
                 val (wLat, wLon) = CoordShift.gcjToWgs(gcjLat, gcjLon)

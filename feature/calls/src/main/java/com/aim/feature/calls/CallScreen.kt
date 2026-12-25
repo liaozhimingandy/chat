@@ -95,6 +95,30 @@ import kotlinx.coroutines.delay
 import livekit.org.webrtc.RendererCommon
 import kotlin.math.roundToInt
 
+/**
+ * CONNECTING 阶段的文案：媒体已经进房、但房间里还没有其他参与者时，说明本地链路是通的，
+ * 只是在等对方（或群成员）加入。现场很容易把“正在连接…”误读成网络没通，所以区分开。
+ */
+private fun connectingText(active: ActiveCallUi): String = when {
+    active.mediaConnected && active.groupCall -> "已进入通话，等待成员加入…"
+    active.mediaConnected -> "已进入通话，等待对方接听…"
+    else -> "正在连接…"
+}
+
+/** 结束态文案：振铃超时属于“无人接听”，不是网络异常。 */
+private fun endText(active: ActiveCallUi): String {
+    val reason = active.endReason.lowercase()
+    val elapsed = if (active.connectedMonoBase > 0L) {
+        CallStateRules.elapsedSeconds(SystemClock.elapsedRealtime(), active.connectedMonoBase)
+    } else active.finalDurationSeconds
+    return when {
+        elapsed > 0 -> "通话已结束 · ${CallStateRules.formatDuration(elapsed)}"
+        reason.contains("timeout") -> "无人接听"
+        reason.isBlank() -> "通话已结束"
+        else -> "通话已结束"
+    }
+}
+
 @Composable
 fun CallScreen(
     onBack: () -> Unit,
@@ -124,12 +148,11 @@ fun CallScreen(
     val statusText = when (active.phase) {
         CallPhase.OUTGOING -> if (active.groupCall) "正在发起群通话…" else "正在呼叫…"
         CallPhase.INCOMING, CallPhase.RINGING -> "来电"
-        CallPhase.CONNECTING -> "正在连接…"
+        CallPhase.CONNECTING -> connectingText(active)
         CallPhase.CONNECTED -> CallStateRules.formatDuration(elapsed)
         CallPhase.RECONNECTING -> "网络重连中…"
         CallPhase.ENDING -> "正在结束…"
-        CallPhase.ENDED -> "通话已结束 · ${CallStateRules.formatDuration(elapsed)}"
-        CallPhase.FAILED -> "通话已结束"
+        CallPhase.ENDED, CallPhase.FAILED -> endText(active)
         CallPhase.IDLE -> ""
     }
 
@@ -364,9 +387,10 @@ private fun VideoCallStage(
                         CallPhase.RECONNECTING -> "网络重连中…"
                         CallPhase.OUTGOING -> if (active.groupCall) "正在发起群通话…" else "正在呼叫…"
                         CallPhase.INCOMING, CallPhase.RINGING -> "来电"
-                        CallPhase.CONNECTING -> "正在连接…"
+                        CallPhase.CONNECTING -> connectingText(active)
                         CallPhase.ENDING -> "正在结束…"
-                        CallPhase.ENDED, CallPhase.FAILED, CallPhase.IDLE -> "通话已结束"
+                        CallPhase.ENDED, CallPhase.FAILED -> endText(active)
+                        CallPhase.IDLE -> "通话已结束"
                     },
                     color = Color.White.copy(alpha = 0.65f),
                     style = MaterialTheme.typography.bodySmall,
@@ -841,7 +865,7 @@ fun FloatingCallWindow(
     val statusLine = when (active.phase) {
         CallPhase.OUTGOING -> if (active.groupCall) "发起群通话…" else "正在呼叫…"
         CallPhase.INCOMING, CallPhase.RINGING -> "来电"
-        CallPhase.CONNECTING -> "正在连接…"
+        CallPhase.CONNECTING -> connectingText(active)
         CallPhase.CONNECTED -> timer
         CallPhase.RECONNECTING -> "重连中…"
         CallPhase.ENDING -> "正在结束…"
