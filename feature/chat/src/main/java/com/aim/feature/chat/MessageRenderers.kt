@@ -675,13 +675,38 @@ private fun rememberVideoFirstFrame(source: String?): androidx.compose.runtime.S
     }
 }
 
+/**
+ * 视频播放共用一个 OkHttp 客户端。
+ *
+ * 之前每次打开视频都新建一个 OkHttpClient：连接池、线程池、DNS 缓存全部不可复用，
+ * 连续看多个视频会持续新建线程与连接（且没有任何超时设置，失败时只能靠 ExoPlayer 的默认行为兜底）。
+ * 这里用进程级单例复用，TLS 仍然使用 AimTls（系统 CA + 内置根证书）。
+ */
+private object VideoHttpClientFactory {
+    @Volatile
+    private var cached: okhttp3.OkHttpClient? = null
+
+    fun of(context: android.content.Context): okhttp3.OkHttpClient {
+        cached?.let { return it }
+        return synchronized(this) {
+            cached ?: run {
+                val material = com.aim.core.common.AimTls.material(context.applicationContext)
+                okhttp3.OkHttpClient.Builder()
+                    .sslSocketFactory(material.socketFactory, material.trustManager)
+                    .connectTimeout(15, java.util.concurrent.TimeUnit.SECONDS)
+                    .readTimeout(30, java.util.concurrent.TimeUnit.SECONDS)
+                    .retryOnConnectionFailure(true)
+                    .build()
+                    .also { cached = it }
+            }
+        }
+    }
+}
+
 private fun buildVideoPlayer(context: android.content.Context, uri: Uri): ExoPlayer {
     val builder = ExoPlayer.Builder(context)
     if (uri.scheme.equals("https", ignoreCase = true)) {
-        val material = com.aim.core.common.AimTls.material(context)
-        val client = okhttp3.OkHttpClient.Builder()
-            .sslSocketFactory(material.socketFactory, material.trustManager)
-            .build()
+        val client = VideoHttpClientFactory.of(context)
         builder.setMediaSourceFactory(
             androidx.media3.exoplayer.source.DefaultMediaSourceFactory(
                 androidx.media3.datasource.okhttp.OkHttpDataSource.Factory(client),
