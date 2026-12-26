@@ -104,13 +104,14 @@ fun StickerPanel(
         Column(
             Modifier.fillMaxWidth().height(310.dp).padding(start = 8.dp, end = 8.dp, top = 4.dp),
         ) {
-            // Horizontal category switcher
-            LazyRow(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                items(TABS, key = { it.id }) { tab ->
+            // 左侧可横向滑动的分类；「市场 / 管理」固定在右侧，任何屏宽下都可见可点
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                LazyRow(
+                    modifier = Modifier.weight(1f),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    items(TABS, key = { it.id }) { tab ->
                     val selected = state.stickerTab == tab.id
                     Surface(
                         shape = RoundedCornerShape(14.dp),
@@ -136,29 +137,6 @@ fun StickerPanel(
                         Icon(Icons.Rounded.Refresh, contentDescription = "刷新表情包", modifier = Modifier.size(18.dp))
                     }
                 }
-                // 快速进入表情市场 / 表情管理（与管理页排序保持同一份服务端状态）
-                item {
-                    Text(
-                        "市场",
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(14.dp))
-                            .clickable { onOpenStickerMarket() }
-                            .padding(horizontal = 10.dp, vertical = 6.dp),
-                        style = MaterialTheme.typography.labelLarge,
-                        color = MaterialTheme.colorScheme.primary,
-                    )
-                }
-                item {
-                    Text(
-                        "管理",
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(14.dp))
-                            .clickable { onOpenStickerManage() }
-                            .padding(horizontal = 10.dp, vertical = 6.dp),
-                        style = MaterialTheme.typography.labelLarge,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
                 if (tabNeedsClear(state.stickerTab)) {
                     item {
                         IconButton(onClick = viewModel::clearStickerCache, modifier = Modifier.size(34.dp)) {
@@ -166,6 +144,26 @@ fun StickerPanel(
                         }
                     }
                 }
+                }
+                // 快速进入表情市场 / 表情管理（与管理页排序保持同一份服务端状态）
+                Text(
+                    "市场",
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(14.dp))
+                        .clickable { onOpenStickerMarket() }
+                        .padding(horizontal = 8.dp, vertical = 6.dp),
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.primary,
+                )
+                Text(
+                    "管理",
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(14.dp))
+                        .clickable { onOpenStickerManage() }
+                        .padding(start = 2.dp, end = 2.dp, top = 6.dp, bottom = 6.dp),
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
             }
 
             val error = state.stickerError
