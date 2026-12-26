@@ -13,6 +13,7 @@ import com.aim.core.sdk.ConversationRepository
 import com.aim.core.sdk.SdkConnectionState
 import com.aim.core.sdk.event.AimSdkEvent
 import com.aim.core.storage.SettingsStore
+import org.json.JSONObject
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -139,15 +140,29 @@ class NotificationCoordinator @Inject constructor(
         val localCount = localUnread.merge(key, 1, Int::plus) ?: 1
         val unread = maxOf(item?.unreadCount ?: 0, localCount)
 
-        val allowSound = soundEnabled && !dnd && !muted
-        val vibrate = settings.vibrationEnabled.first()
-        val background = !AimAppState.appInForeground
-        // 微信行为：应用在前台时只在应用内播提示音，不往通知栏推消息（避免前台重复打扰）。
-        if (!background) {
-            if (allowSound) AimSoundPlayer.playMessage()
+        val vibrateSetting = settings.vibrationEnabled.first()
+        // 「这条消息该不该提醒」统一由 SDK 判定（im.notificationPolicy）：接收选项、静音、
+        // 免打扰、被 @ 时恢复提醒、前台会话抑制这些规则在 Android / iOS 共用同一份实现。
+        // 端上只负责把用户偏好（总开关/提示音/振动）和当前状态填进请求，再落地通知栏与声音。
+        val policy = runCatching {
+            sdk.ensureClient().im.notificationPolicy(
+                JSONObject()
+                    .put("conversationID", convID)
+                    .put("recvMsgOpt", if (muted) 2 else 0)
+                    .put("groupAtType", if (atMe) 1 else 0)
+                    .put("foregroundConversationID", AimAppState.currentConversationID.orEmpty())
+                    .put("appInForeground", AimAppState.appInForeground)
+                    .put("nowMS", time)
+                    // Android 侧免打扰目前只有开关、没有时段：SDK 里 start==end 表示「全天」
+                    .put("dnd", JSONObject().put("enabled", dnd).put("startMinute", 0).put("endMinute", 0)),
+            )
+        }.getOrNull()
+        if (policy == null || !policy.notify) {
+            // 微信行为：正在看这个会话时不推通知栏，只给应用内提示音（静音会话不发提示音）。
+            if (policy?.reason == "foreground_conversation" && soundEnabled && !muted) AimSoundPlayer.playMessage()
             return@withLock
         }
-        // Background: Android notification channel owns playback of message.wav.
+        // 后台：提示音交给 Android 通知渠道播放 message.wav。
         helper.postMessage(
             accountID = me,
             conversationID = convID,
@@ -157,8 +172,8 @@ class NotificationCoordinator @Inject constructor(
             time = time,
             unreadCount = unread,
             previewVisible = preview,
-            soundViaChannel = allowSound,
-            vibrate = vibrate,
+            soundViaChannel = policy.sound && soundEnabled,
+            vibrate = policy.vibrate && vibrateSetting,
         )
     }
 

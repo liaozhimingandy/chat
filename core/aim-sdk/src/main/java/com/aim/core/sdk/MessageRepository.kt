@@ -92,10 +92,12 @@ class MessageRepository @Inject constructor(
     }
 
     /**
-     * 聊天内「查找聊天记录」：按关键词在本地已同步的历史消息里检索。
+     * 聊天内「查找聊天记录」：走 SDK 本地检索（im.searchMessages）。
      *
-     * SDK 的 SearchLocalMessages 为 callback 式 legacy API（AAR 未透传回调），因此这里改为
-     * 分页拉取历史消息（上限 [maxScan] 条）后本地过滤，避免伪造「服务端全文搜索」能力。
+     * 旧实现在 AAR 未透传检索能力时，改为分页拉取历史消息（上限 300 条）后本地过滤，
+     * 会漏掉更早的命中；现在检索下沉到 SDK 的本地 SQLite，口径与 iOS 一致。
+     *
+     * @param maxScan 仅保留参数兼容既有调用方，检索已不再受它限制。
      */
     suspend fun searchHistory(
         conversationID: String,
@@ -105,24 +107,23 @@ class MessageRepository @Inject constructor(
     ): List<ChatMessage> = withContext(Dispatchers.IO) {
         if (conversationID.isBlank()) return@withContext emptyList()
         val keyword = query.trim()
-        val collected = mutableListOf<ChatMessage>()
-        var cursor = ""
-        var scanned = 0
-        while (scanned < maxScan) {
-            val page = loadHistory(conversationID, cursor, 50)
-            if (page.messages.isEmpty()) break
-            collected += page.messages
-            scanned += page.messages.size
-            cursor = page.nextCursor
-            if (page.isEnd || cursor.isBlank()) break
-        }
-        val seen = HashSet<String>()
-        collected.asReversed().asSequence()
-            .filter { seen.add(it.clientMsgID.ifBlank { it.serverMsgID }) }
+        if (keyword.isBlank()) return@withContext emptyList()
+        val page = sdk.ensureClient().im.searchMessages(
+            JSONObject()
+                .put("conversationID", conversationID)
+                .put("keywordList", JSONArray().put(keyword))
+                .put("keywordListMatchType", 0)
+                .put("pageIndex", 0)
+                .put("count", 200),
+        )
+        page.buckets
+            .flatMap { bucket -> bucket.messages }
+            .mapNotNull { raw -> runCatching { MessageContent.decodeRawJson(raw) }.getOrNull() }
             .filter { matchesFilter(it, filter) }
-            .filter { keyword.isBlank() || it.searchableText().contains(keyword, ignoreCase = true) }
+            .filter { it.searchableText().contains(keyword, ignoreCase = true) }
+            .distinctBy { it.clientMsgID.ifBlank { it.serverMsgID } }
+            .sortedByDescending { it.sendTime }
             .take(200)
-            .toList()
     }
 
     private fun matchesFilter(msg: ChatMessage, filter: HistoryFilter): Boolean = when (filter) {
