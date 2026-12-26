@@ -30,6 +30,7 @@ import im.aim.sdk.AIMException
 import im.aim.sdk.AIMIdentity
 import im.aim.sdk.AIMLifecycle
 import im.aim.sdk.AIMMediaEngine
+import im.aim.sdk.AIMTokenClaims
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
@@ -383,6 +384,14 @@ class AimSdkManager @Inject constructor(
         if (client != null) discardCurrentLocked(closeInBackground = false, doLogout = true)
         clientPlatformID = pid
     }
+
+    /**
+     * 解析 AIM Access Token 声明（不验签）。
+     *
+     * 端上不再自己 base64 解码 JWT：claim 的大小写、毫秒/秒级 exp、以及「这不是 JWT」的情况
+     * 由 SDK 统一处理，端上只消费结果。登录前就能调用（util.parseToken 不要求已登录）。
+     */
+    suspend fun parseToken(token: String): AIMTokenClaims = ensureClient().util.parseToken(token)
 
     fun mapSdkError(
         t: Throwable,

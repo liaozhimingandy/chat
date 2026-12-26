@@ -360,10 +360,14 @@ class AuthRepository @Inject constructor(
         if (token.isBlank()) throw AimError(1001, "请输入 Token")
         _state.value = SessionState.Loading
         try {
-            val claimUserId = JwtUtils.userId(token)
+            // 先让 SDK 解析声明（claim 大小写、exp 单位、非 JWT 都由它兜住），
+            // 失败才回落到本机解析，避免一次解析异常直接把用户挡在登录页外。
+            val claims = runCatching { sdk.parseToken(token) }.getOrNull()
+            val claimUserId = claims?.userID?.takeIf { it.isNotBlank() } ?: JwtUtils.userId(token)
             val uid = userIDHint.trim().ifBlank { claimUserId }
             if (uid.isBlank()) throw AimError(1001, "无法从 Token 解析 UserID，请同时填写用户 ID")
-            if (JwtUtils.platformId(token) == 10) throw AimError(1001, "管理员 Token 不能直接登录，请使用用户 Token")
+            val platformID = claims?.platformID?.takeIf { it > 0 } ?: JwtUtils.platformId(token)
+            if (platformID == 10) throw AimError(1001, "管理员 Token 不能直接登录，请使用用户 Token")
             completeLogin(AimUser(uid, uid), token)
         } catch (e: Throwable) {
             _state.value = SessionState.SignedOut(vault.sessions(), sdk.mapError(e).message)
