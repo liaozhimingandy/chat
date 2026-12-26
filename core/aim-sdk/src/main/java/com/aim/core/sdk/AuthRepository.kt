@@ -6,6 +6,7 @@ import com.aim.core.common.AimError
 import com.aim.core.common.NetworkStatus
 import com.aim.core.common.AimVoicePlayer
 import com.aim.core.model.AimDevice
+import com.aim.core.model.AimDeviceEvent
 import com.aim.core.model.AimDeviceEventsPage
 import com.aim.core.model.AimTokens
 import com.aim.core.model.AppSession
@@ -150,11 +151,10 @@ class AuthRepository @Inject constructor(
         settingsSyncMutex.withLock {
             val cur = _state.value as? SessionState.SignedIn ?: return
             val uid = cur.user.userID
-            val cfg = settings.serverConfigOnce()
             runCatching {
-                val remote = authApi.getUserSettings(cfg.apiUrl, cur.session.token)
-                val remoteAt = remote.optLong("updated_at", 0L)
-                val values = remote.optJSONObject("values")
+                val remote = sdkClient().auth.settings()
+                val remoteAt = remote.updatedAt
+                val values = remote.values.takeIf { it.length() > 0 }
                 val localAt = settings.syncUpdatedAtOnce()
                 // 换账号登录时，本机 settings_sync_updated_at 属于上一个账号，不能拿它和当前账号云端比新旧。
                 val sameAccount = settings.syncOwnerOnce() == uid
@@ -163,8 +163,8 @@ class AuthRepository @Inject constructor(
                     lastSyncedSettingsAt = remoteAt
                     android.util.Log.i("AuthRepo", "settings pulled uid=$uid updatedAt=$remoteAt")
                 } else {
-                    val saved = authApi.saveUserSettings(cfg.apiUrl, cur.session.token, settings.syncSnapshot())
-                    val savedAt = saved.optLong("updated_at", System.currentTimeMillis())
+                    val saved = sdkClient().auth.saveSettings(settings.syncSnapshot())
+                    val savedAt = saved.updatedAt.takeIf { it > 0 } ?: System.currentTimeMillis()
                     val latest = settings.syncUpdatedAtOnce()
                     if (latest == localAt) settings.markSyncUpdatedAt(savedAt)
                     lastSyncedSettingsAt = savedAt
@@ -179,10 +179,9 @@ class AuthRepository @Inject constructor(
     }
 
     private suspend fun pushSettings(current: SessionState.SignedIn) {
-        val cfg = settings.serverConfigOnce()
         val snapshotAt = settings.syncUpdatedAtOnce()
-        val saved = authApi.saveUserSettings(cfg.apiUrl, current.session.token, settings.syncSnapshot())
-        val savedAt = saved.optLong("updated_at", System.currentTimeMillis())
+        val saved = sdkClient().auth.saveSettings(settings.syncSnapshot())
+        val savedAt = saved.updatedAt.takeIf { it > 0 } ?: System.currentTimeMillis()
         // 上传期间用户又改了设置：保留更新的本机时间戳，让下一轮上传新值。
         if (settings.syncUpdatedAtOnce() == snapshotAt) settings.markSyncUpdatedAt(savedAt)
         lastSyncedSettingsAt = savedAt
@@ -479,23 +478,53 @@ class AuthRepository @Inject constructor(
 
     // ------------------------------------------------------------- 设备管理 ---
 
+    /** 取 SDK 客户端：设备与设置都在「已登录」之后调用，Token 由 SDK 统一附带。 */
+    private suspend fun sdkClient() = sdk.ensureClient()
+
     suspend fun devices(): Result<List<AimDevice>> = runCatching {
-        val current = _state.value as? SessionState.SignedIn ?: throw AimError(AimError.AUTH, "未登录")
-        val cfg = settings.serverConfigOnce()
-        authApi.listDevices(cfg.apiUrl, current.session.token)
+        _state.value as? SessionState.SignedIn ?: throw AimError(AimError.AUTH, "未登录")
+        sdkClient().auth.devices().map { d ->
+            AimDevice(
+                deviceID = d.deviceID,
+                deviceType = d.deviceType,
+                deviceName = d.deviceName,
+                platform = d.platform,
+                lastActiveAt = d.lastActiveAt,
+                status = d.status,
+                isCurrent = d.isCurrent,
+                lastLoginAt = d.lastLoginAt,
+                firstLoginAt = d.firstLoginAt,
+                osVersion = d.osVersion,
+                appVersion = d.appVersion,
+            )
+        }
     }
 
     /** 补偿查询其它设备的登录事件；sinceMs=0 用于首次建立游标。 */
     suspend fun deviceLoginEvents(sinceMs: Long): Result<AimDeviceEventsPage> = runCatching {
-        val current = _state.value as? SessionState.SignedIn ?: throw AimError(AimError.AUTH, "未登录")
-        val cfg = settings.serverConfigOnce()
-        authApi.listDeviceEvents(cfg.apiUrl, current.session.token, sinceMs)
+        _state.value as? SessionState.SignedIn ?: throw AimError(AimError.AUTH, "未登录")
+        val page = sdkClient().auth.deviceEvents(sinceMs)
+        AimDeviceEventsPage(
+            events = page.events.map { e ->
+                AimDeviceEvent(
+                    eventID = e.eventID,
+                    action = e.action,
+                    deviceID = e.deviceID,
+                    deviceType = e.deviceType,
+                    deviceName = e.deviceName,
+                    platform = e.platform,
+                    osVersion = e.osVersion,
+                    appVersion = e.appVersion,
+                    timestamp = e.timestamp,
+                )
+            },
+            serverTime = page.serverTime,
+        )
     }
 
     suspend fun revokeDevice(deviceId: String): Result<Unit> = runCatching {
         val current = _state.value as? SessionState.SignedIn ?: throw AimError(AimError.AUTH, "未登录")
-        val cfg = settings.serverConfigOnce()
-        authApi.revokeDevice(cfg.apiUrl, current.session.token, deviceId)
+        sdkClient().auth.revokeDevice(deviceId)
         // 撤销的正是当前设备：本地会话立即失效，不再尝试刷新。
         if (deviceId == current.session.deviceId) {
             sessionEpoch.incrementAndGet()
@@ -508,9 +537,8 @@ class AuthRepository @Inject constructor(
     }
 
     suspend fun logoutAllDevices(): Result<Int> = runCatching {
-        val current = _state.value as? SessionState.SignedIn ?: throw AimError(AimError.AUTH, "未登录")
-        val cfg = settings.serverConfigOnce()
-        val revoked = authApi.logoutAll(cfg.apiUrl, current.session.token)
+        _state.value as? SessionState.SignedIn ?: throw AimError(AimError.AUTH, "未登录")
+        val revoked = sdkClient().auth.logoutAll()
         sessionEpoch.incrementAndGet()
         try {
             runCatching { sdk.logout() }
@@ -522,25 +550,38 @@ class AuthRepository @Inject constructor(
 
     /** 下线除当前手机外的其它设备，当前手机保持登录。 */
     suspend fun logoutOtherDevices(): Result<Int> = runCatching {
-        val current = _state.value as? SessionState.SignedIn ?: throw AimError(AimError.AUTH, "未登录")
-        val cfg = settings.serverConfigOnce()
-        authApi.logoutOtherDevices(cfg.apiUrl, current.session.token)
+        _state.value as? SessionState.SignedIn ?: throw AimError(AimError.AUTH, "未登录")
+        sdkClient().auth.revokeOtherDevices()
     }
 
     // ------------------------------------------------------------- 扫码授权 ---
 
     /** 扫码登录第 1 步：把二维码交给服务端，返回目标设备信息（不自动登录）。 */
     suspend fun scanLoginQr(qrContent: String): Result<QrLoginTarget> = runCatching {
-        val current = _state.value as? SessionState.SignedIn ?: throw AimError(AimError.AUTH, "请先登录后再扫码")
-        val cfg = settings.serverConfigOnce()
-        authApi.scanQr(cfg.apiUrl, current.session.token, qrContent)
+        _state.value as? SessionState.SignedIn ?: throw AimError(AimError.AUTH, "请先登录后再扫码")
+        val res = sdkClient().auth.qrScan(qrContent)
+        QrLoginTarget(
+            qrLoginID = res.qrLoginID,
+            status = res.status,
+            deviceType = res.deviceType,
+            deviceName = res.deviceName,
+            platform = res.platform,
+            // 扫码接口不返回客户端版本，这里保持空串，与之前一致。
+            osVersion = "",
+            appVersion = "",
+            requestedAt = res.createdAt,
+            // 服务端只给到期时间点，这里换算成剩余秒数，供倒计时使用。
+            expiresIn = runCatching {
+                val expiresAt = java.time.OffsetDateTime.parse(res.expiresAt)
+                (expiresAt.toInstant().toEpochMilli() - System.currentTimeMillis()) / 1000
+            }.getOrDefault(0L).coerceAtLeast(0L),
+        )
     }
 
     /** 扫码登录第 2 步：用户明确确认授权或拒绝。目标设备的 Token 由它自己轮询领取。 */
     suspend fun confirmLoginQr(qrLoginId: String, approve: Boolean): Result<String> = runCatching {
-        val current = _state.value as? SessionState.SignedIn ?: throw AimError(AimError.AUTH, "请先登录后再确认")
-        val cfg = settings.serverConfigOnce()
-        authApi.confirmQr(cfg.apiUrl, current.session.token, qrLoginId, approve)
+        _state.value as? SessionState.SignedIn ?: throw AimError(AimError.AUTH, "请先登录后再确认")
+        sdkClient().auth.qrConfirm(qrLoginId, approve)
     }
 
     /**
