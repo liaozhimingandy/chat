@@ -25,4 +25,4 @@ export const ALLOW_SERVER_CONFIG = IS_DEV_TEST_ENV;
 
 export const PLATFORM_ID = 5;
 export const ENABLE_DEVTOOLS = IS_DEV_TEST_ENV;
-export const APP_VERSION = '0.1.0';
+export const APP_VERSION = '27.1.0-beta';

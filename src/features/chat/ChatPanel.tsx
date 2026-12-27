@@ -830,7 +830,7 @@ export function ChatPanel({ conversationID, peer, conversation, groupName, onBac
   const stopRecording = () => {
     if (recordTimerRef.current) { window.clearInterval(recordTimerRef.current); recordTimerRef.current = null; }
     setRecording(false);
-    try { recorderRef.current?.state !== 'inactive' && recorderRef.current?.stop(); } catch { /* ignore */ }
+    try { if (recorderRef.current && recorderRef.current.state !== 'inactive') recorderRef.current.stop(); } catch { /* ignore */ }
   };
 
   const stopRecordingCleanup = () => {
