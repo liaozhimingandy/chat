@@ -6,7 +6,7 @@ import {
 } from '@mui/material';
 import {
   AddComment, Search, Refresh, PushPinOutlined, NotificationsOffOutlined, DoneAllOutlined, DeleteOutlined, DeleteSweepOutlined,
-  MoreVertOutlined, PhoneOutlined, VideocamOutlined, ChatBubbleOutlined, InfoOutlined, SearchOutlined,
+  MoreVertOutlined, PhoneOutlined, VideocamOutlined, ChatBubbleOutlined, InfoOutlined, SearchOutlined, VerifiedOutlined,
 } from '@mui/icons-material';
 import { useSearchParams } from 'react-router-dom';
 import { aimClient } from '../../services/aim/client';
@@ -21,6 +21,7 @@ import { rtcEvents } from '../../services/rtc/events';
 import { directConversationID, groupConversationID, conversationPeer } from '../../utils/conversation';
 import { conversationPreview } from '../../utils/messagePreview';
 import { shortTime } from '../../utils/format';
+import { AIM_TEAM_DISPLAY_NAME, isAimTeam } from '../../utils/aimTeam';
 import { getDraft, subscribeDrafts } from '../../utils/drafts';
 import type { AIMUser, Conversation, GroupInfo, MessageData } from '../../types/aim';
 
@@ -177,7 +178,7 @@ export function ConversationsPage() {
   const startChat = () => {
     const id = newPeer.trim();
     if (!/^[a-zA-Z0-9_.-]{2,64}$/.test(id)) { setNewError('请输入合法用户 ID'); return; }
-    // 允许给自己发消息（类似微信文件传输助手），会话 ID 为 si_<me>_<me>。
+    // 允许给自己发消息（类似微信文件传输助手），会话 ID 为 si_<me>$<me>（AIM ID Standard 1.1）。
     const cid = directConversationID(me.userID, id);
     setNewOpen(false); setNewPeer(''); setNewError(''); open(cid, id);
   };
@@ -328,14 +329,15 @@ export function ConversationsPage() {
                   }}>
                   <ListItemAvatar>
                     <Badge badgeContent={c.unreadCount || 0} color={muted ? 'default' : 'error'} max={99}>
-                      <Avatar src={c.faceURL} sx={{ width: 42, height: 42, ...(isActive ? { bgcolor: 'primary.contrastText', color: 'primary.main' } : {}) }}>{(c.displayName || '?').slice(0, 1)}</Avatar>
+                      <Avatar src={isAimTeam(conversationPeer(c.conversationID, me.userID)) ? undefined : c.faceURL} sx={{ width: 42, height: 42, ...(isActive ? { bgcolor: 'primary.contrastText', color: 'primary.main' } : {}) }}>{isAimTeam(conversationPeer(c.conversationID, me.userID)) ? <VerifiedOutlined sx={{ fontSize: 22 }} /> : (c.displayName || '?').slice(0, 1)}</Avatar>
                     </Badge>
                   </ListItemAvatar>
                   <ListItemText
                     primary={
                       <Box sx={{ display: 'flex', gap: 0.75, alignItems: 'center' }}>
                         {c.isPinned && <PushPinOutlined sx={{ fontSize: 14, color: isActive ? 'inherit' : 'text.disabled', opacity: isActive ? 0.85 : 1, transform: 'rotate(35deg)' }} />}
-                        <Typography variant="body2" style={{ fontWeight: 650 }} noWrap sx={{ flexGrow: 1, minWidth: 0 }}>{c.displayName || c.conversationID}</Typography>
+                        {isAimTeam(conversationPeer(c.conversationID, me.userID)) && <VerifiedOutlined sx={{ fontSize: 15, color: isActive ? 'inherit' : 'primary.main', flexShrink: 0 }} />}
+                        <Typography variant="body2" style={{ fontWeight: 650 }} noWrap sx={{ flexGrow: 1, minWidth: 0 }}>{isAimTeam(conversationPeer(c.conversationID, me.userID)) ? AIM_TEAM_DISPLAY_NAME : (c.displayName || c.conversationID)}</Typography>
                         <Typography variant="caption" color={isActive ? 'inherit' : 'text.secondary'} sx={{ flexShrink: 0, opacity: isActive ? 0.82 : 1 }}>{shortTime(c.msgInfo?.latestMsgRecvTime)}</Typography>
                       </Box>
                     }

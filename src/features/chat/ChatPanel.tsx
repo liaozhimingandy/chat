@@ -33,6 +33,7 @@ import { canRecallMessage, formatRecallRemaining, recallRemainingMs } from '../.
 import { getDraft, setDraft } from '../../utils/drafts';
 import { copyText } from '../../utils/clipboard';
 import { conversationPreview } from '../../utils/messagePreview';
+import { AIM_TEAM_DESCRIPTION, AIM_TEAM_DISPLAY_NAME, isAimTeam } from '../../utils/aimTeam';
 
 // 不清空运行期草稿，避免切换会话后丢失；仅退出登录时由 AppShell 清理
 
@@ -143,7 +144,9 @@ export function ChatPanel({ conversationID, peer, conversation, groupName, onBac
   const typingLastAttemptRef = useRef(0);
   const typingExpireRef = useRef<Map<string, number>>(new Map());
 
-  const displayName = isGroup ? (groupName || conversation?.displayName || groupID) : (conversation?.displayName || otherID || '新会话');
+  const officialAccount = !isGroup && isAimTeam(otherID);
+  const displayName = officialAccount ? AIM_TEAM_DISPLAY_NAME
+    : isGroup ? (groupName || conversation?.displayName || groupID) : (conversation?.displayName || otherID || '新会话');
   const faceURL = conversation?.faceURL;
   const typingLabel = typingUsers.length > 0
     ? (isGroup
@@ -1084,11 +1087,12 @@ export function ChatPanel({ conversationID, peer, conversation, groupName, onBac
         <Box sx={{ minWidth: 0, flexGrow: 1 }}>
           <Typography style={{ fontWeight: 650 }} noWrap>{displayName}</Typography>
           <Typography data-testid="typing-indicator" variant="caption" color={typingLabel ? 'primary' : 'text.secondary'} sx={{ fontWeight: typingLabel ? 600 : 400 }} noWrap>
-            {typingLabel || (isGroup ? `群聊 · ${groupID}` : `用户 ${otherID}`)}
+            {typingLabel || (officialAccount ? AIM_TEAM_DESCRIPTION : isGroup ? `群聊 · ${groupID}` : `用户 ${otherID}`)}
           </Typography>
         </Box>
         <Tooltip title="搜索聊天记录"><IconButton aria-label="搜索聊天记录" size="small" onClick={() => { setSearchOpen(true); setSearchError(''); }}><SearchOutlined fontSize="small" /></IconButton></Tooltip>
-        {!isGroup && otherID && (
+        {/* 官方系统账号不参与通话：隐藏会在服务端失败的入口 */}
+        {!isGroup && otherID && !officialAccount && (
           <>
             <Tooltip title={callBusy ? '当前正在通话中' : '语音通话'}><span><IconButton aria-label="语音通话" size="small" disabled={callBusy} onClick={() => void callApi.startCall(otherID, CallType.Audio)}><PhoneOutlined fontSize="small" /></IconButton></span></Tooltip>
             <Tooltip title={callBusy ? '当前正在通话中' : '视频通话'}><span><IconButton aria-label="视频通话" size="small" disabled={callBusy} onClick={() => void callApi.startCall(otherID, CallType.Video)}><VideocamOutlined fontSize="small" /></IconButton></span></Tooltip>

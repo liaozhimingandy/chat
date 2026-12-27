@@ -1,28 +1,31 @@
+// AIM ID Standard 1.1：会话 ID 规则，必须与服务端 pkg/common/convid、
+// SDK Core pkg/utils/convid.go、Android ConversationIds、iOS ConversationIDs 一致。
+//
+//   - 单聊：si_<较小的 userID>$<较大的 userID>
+//   - 群聊：sg_<groupID>（groupID 自带 g_ 前缀）
+//
+// 1.0 用 "_" 拼接，userID 自带的 "u_" 会和分隔符撞车（"si_u_A_u_B" 无法切开），因此改成 "$"。
+// 分隔符不能用 "."：SDK Core 本地库按 im_message_<conversationID> 建表，GORM 会把 "." 当 schema 分隔符。
+export const CONVERSATION_ID_SEPARATOR = '$';
+
 export function directConversationID(a: string, b: string): string {
-  return `si_${[a, b].sort().join('_')}`;
+  return `si_${[a, b].sort().join(CONVERSATION_ID_SEPARATOR)}`;
 }
 export function groupConversationID(groupID: string): string { return `sg_${groupID}`; }
 
-// 单聊会话 ID 是 "si_" + 两个用户 ID 排序后用 "_" 拼接。
-// 用户 ID 本身可以包含下划线（例如 u_local_a），所以不能按 "_" 切开取第一个
-// 不等于自己的片段——那样会把 "si_u_local_a_u_local_b" 解析成 "u"。
-// 只有已知自己的 ID 时才能无歧义还原对方：剥掉自己的那一段拼接。
+// 解析单聊会话里的对方。1.1 用 "$" 分隔，可以直接切开；
+// 旧格式（"_" 拼接）无法无歧义解析，返回空，调用方应改用会话记录里的 peerID。
 export function conversationPeer(conversationID: string, selfID: string): string {
-  if (!conversationID.startsWith('si_') || !selfID) return '';
-  const rest = conversationID.slice(3);
-  const selfFirst = `${selfID}_`;
-  if (rest.startsWith(selfFirst)) {
-    const peer = rest.slice(selfFirst.length);
-    // peer === selfID 表示“给自己发消息”的单聊（si_me_me），仍然是合法对端。
-    return peer || '';
-  }
-  const selfLast = `_${selfID}`;
-  if (rest.endsWith(selfLast)) {
-    const peer = rest.slice(0, rest.length - selfLast.length);
-    return peer || '';
-  }
+  if (!conversationID.startsWith('si_')) return '';
+  const parts = conversationID.slice(3).split(CONVERSATION_ID_SEPARATOR);
+  if (parts.length !== 2 || !parts[0] || !parts[1]) return '';
+  const [a, b] = parts;
+  if (a === b) return selfID && a === selfID ? a : '';
+  if (a === selfID) return b;
+  if (b === selfID) return a;
   return '';
 }
+// "给自己发消息"的会话：si_<me>$<me>（类似微信文件传输助手）。
 export function isSelfConversation(conversationID: string, userID: string): boolean {
-  return conversationID.startsWith('si_') && conversationPeer(conversationID, userID) === userID;
+  return conversationID === directConversationID(userID, userID);
 }
