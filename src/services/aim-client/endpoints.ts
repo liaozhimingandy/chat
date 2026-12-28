@@ -1,4 +1,4 @@
-import { API_URL, BROKER_URL, GATEWAY_URL } from '../../config';
+import { API_URL, BROKER_URL, GATEWAY_URL, IS_PRODUCTION } from '../../config';
 
 export interface AIMEndpoints {
   apiURL: string;
@@ -6,7 +6,20 @@ export interface AIMEndpoints {
   brokerURL: string;
 }
 
-export const ENDPOINT_STORAGE_KEY = 'aim.endpoints.v1';
+// 升级 key：旧版 localStorage 可能残留 ws://localhost:10001（“填入本机地址”/连接设置保存过），
+// 不能再覆盖正式环境或开发服务器的默认端点。
+export const ENDPOINT_STORAGE_KEY = 'aim.endpoints.v2';
+const LEGACY_ENDPOINT_STORAGE_KEYS = ['aim.endpoints.v1'];
+
+function clearLegacyEndpoints(): void {
+  for (const key of LEGACY_ENDPOINT_STORAGE_KEYS) {
+    try {
+      localStorage.removeItem(key);
+    } catch {
+      // localStorage 不可用时忽略
+    }
+  }
+}
 
 export const DEFAULT_ENDPOINTS: AIMEndpoints = {
   apiURL: API_URL,
@@ -68,6 +81,16 @@ export function normalizeEndpoints(input: Partial<AIMEndpoints>): AIMEndpoints {
 }
 
 export function loadEndpoints(): AIMEndpoints {
+  clearLegacyEndpoints();
+  if (IS_PRODUCTION) {
+    // 生产环境只使用构建期注入/正式域名，不允许浏览器本地残留覆盖后端地址。
+    try {
+      localStorage.removeItem(ENDPOINT_STORAGE_KEY);
+    } catch {
+      // ignore
+    }
+    return DEFAULT_ENDPOINTS;
+  }
   try {
     const raw = localStorage.getItem(ENDPOINT_STORAGE_KEY);
     if (!raw) return DEFAULT_ENDPOINTS;
@@ -79,10 +102,12 @@ export function loadEndpoints(): AIMEndpoints {
 }
 
 export function saveEndpoints(endpoints: AIMEndpoints): void {
+  if (IS_PRODUCTION) return;
   localStorage.setItem(ENDPOINT_STORAGE_KEY, JSON.stringify(endpoints));
 }
 
 export function resetEndpoints(): AIMEndpoints {
+  clearLegacyEndpoints();
   localStorage.removeItem(ENDPOINT_STORAGE_KEY);
   return DEFAULT_ENDPOINTS;
 }

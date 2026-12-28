@@ -24,6 +24,7 @@ jobs:
       VITE_AIM_ENV: production
       VITE_AIM_BROKER_URL: ${{ vars.AIM_BROKER_URL }}
       VITE_AIM_GATEWAY_URL: ${{ vars.AIM_GATEWAY_URL }}
+      VITE_AIM_API_URL: ${{ vars.AIM_API_URL }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4

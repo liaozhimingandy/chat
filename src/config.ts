@@ -11,11 +11,32 @@ export const AIM_ENV = IS_PRODUCTION ? 'production' : ((env.VITE_AIM_ENV as stri
 const configuredAppName = ((env.VITE_AIM_APP_NAME as string) || '').trim();
 export const APP_NAME = configuredAppName || (IS_PRODUCTION ? 'AIM' : 'AIM测试版');
 
-export const API_URL = (env.VITE_AIM_API_URL as string) || '/api';
+// 生产（GitHub Pages / 正式站点）不能依赖同源 /api、/gateway，也无法从 Pages 访问 localhost。
+// 默认指向 AIM 正式服务域名；仍允许通过构建期变量覆盖，但过滤掉误配的 localhost/相对路径，
+// 避免历史 Actions Variables 把测试机地址带进线上构建。
+const PROD_API_URL = 'https://api.aim.alsoapp.com';
+const PROD_GATEWAY_URL = 'wss://ws.aim.alsoapp.com';
+const PROD_BROKER_URL = '/broker';
+const LOOPBACK_OR_RELATIVE = /^(?:\/|(?:https?|wss?):\/\/(?:localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\])(?::\d+)?(?:\/|$))/i;
+
+function productionEndpoint(configured: string | undefined, fallback: string): string {
+  const value = (configured || '').trim();
+  if (!value || LOOPBACK_OR_RELATIVE.test(value)) return fallback;
+  return value;
+}
+
+const configuredApiURL = (env.VITE_AIM_API_URL as string) || '';
+export const API_URL = IS_PRODUCTION ? productionEndpoint(configuredApiURL, PROD_API_URL) : (configuredApiURL || '/api');
 const wsScheme = typeof location !== 'undefined' && location.protocol === 'https:' ? 'wss:' : 'ws:';
 const defaultGateway = typeof location !== 'undefined' ? `${wsScheme}//${location.host}/gateway` : 'ws://127.0.0.1:5173/gateway';
-export const GATEWAY_URL = (env.VITE_AIM_GATEWAY_URL as string) || defaultGateway;
-export const BROKER_URL = (env.VITE_AIM_BROKER_URL as string) || '/broker';
+const configuredGatewayURL = (env.VITE_AIM_GATEWAY_URL as string) || '';
+export const GATEWAY_URL = IS_PRODUCTION
+  ? productionEndpoint(configuredGatewayURL, PROD_GATEWAY_URL)
+  : (configuredGatewayURL || defaultGateway);
+const configuredBrokerURL = (env.VITE_AIM_BROKER_URL as string) || '';
+export const BROKER_URL = IS_PRODUCTION
+  ? productionEndpoint(configuredBrokerURL, PROD_BROKER_URL)
+  : (configuredBrokerURL || '/broker');
 
 // 登录方式边界：生产环境只允许扫码登录（浏览器永远不接触 Logto 与账号密码）；
 // 测试/开发环境额外允许直接填 AIM Token，并可配置开发服务器地址。
