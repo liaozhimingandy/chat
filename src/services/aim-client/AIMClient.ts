@@ -180,7 +180,7 @@ export class AIMClient {
         } else {
           this.setState(this.manualClose ? 'disconnected' : 'error');
         }
-        if (event.code === 4003) this.emit('kick', '账号在其它设备登录');
+        if (event.code === 4003) this.emit('kick', '当前设备登录已失效，请重新登录');
       };
     });
   }
@@ -697,7 +697,7 @@ export class AIMClient {
       if (frame.reqIdentifier === 2001 && frame.data) {
         for (const item of decodePush(frame.data)) this.emit('message', this.mapWire(item));
       }
-      if (frame.reqIdentifier === 2002) this.emit('kick', frame.errMsg || '账号在其它设备登录');
+      if (frame.reqIdentifier === 2002) this.emit('kick', frame.errMsg || '当前设备登录已失效，请重新登录');
     } catch (error) {
       this.lastError = error instanceof Error ? error.message : '解析网关消息失败';
       this.emit('error', this.lastError);

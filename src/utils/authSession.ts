@@ -27,7 +27,7 @@ export function isSessionAuthFailure(error: unknown): boolean {
   const code = e?.errCode ?? e?.code;
   if (code === 1501 || code === 1502 || code === 1503 || code === 1504 || code === 1506 || code === 1507 || code === 401 || code === 403) return true;
   const message = String(e?.message ?? '');
-  return /登录态已失效|账号已在其他窗口|账号已在其它设备|token\s*(已)?(失效|无效|过期)|未授权|登录已过期/i.test(message);
+  return /登录态已失效|当前设备登录已失效|账号已在其他窗口|账号已在其它设备|token\s*(已)?(失效|无效|过期)|未授权|登录已过期/i.test(message);
 }
 
 /** 从 JWT 的 exp 读取过期时间（毫秒）；无 exp 或无法解析时返回 null，不做本地过期判断。 */

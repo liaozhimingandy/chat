@@ -93,7 +93,7 @@ export function AppShell() {
     });
     const offBeat = aimClient.subscribeEvents('heartbeat', (at) => { setDiagnostics({ lastHeartbeatAt: at }); });
     const offErr = aimClient.subscribeEvents('error', (message) => { setToast(message); setDiagnostics({ lastError: message }); });
-    const offKick = aimClient.subscribeEvents('kick', (message) => { setToast(message); goLogin(message || '账号已在其他窗口或设备登录，请重新登录'); });
+    const offKick = aimClient.subscribeEvents('kick', (message) => { setToast(message); goLogin(message || '当前设备登录已失效，请重新登录'); });
     const offSessionExpired = aimClient.subscribeEvents('sessionExpired', (message) => { setToast(message); goLogin(message); });
     const offTotalUnread = aimClient.subscribeEvents('totalUnread', setTotalUnread);
     const offSelfInfo = aimClient.subscribeEvents('selfInfo', (next) => { if (next) setUser(next); });

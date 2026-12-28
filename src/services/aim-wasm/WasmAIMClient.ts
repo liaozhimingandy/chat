@@ -1425,7 +1425,7 @@ export class WasmAIMClient {
       // 本地会话已无用，必须回登录页重新签发 token
       if (code === 1506 || code === 1507) {
         this.lastError = code === 1506
-          ? '账号已在其他窗口或浏览器重新登录，请重新登录'
+          ? '当前设备登录已失效，请重新登录'
           : 'Token 已失效（服务端已注销或已过期），请重新用 Broker 登录获取新 token';
       } else if (code === 10003) {
         // 超时的这一次尝试会在内核里留下悬空连接，同账号再登会被服务端互踢，只能换新内核
@@ -1509,7 +1509,7 @@ export class WasmAIMClient {
         this.emit('error', this.lastError);
         break;
       case 'OnKickedOffline':
-        this.emit('kick', event.errMsg || '账号在其它设备登录');
+        this.emit('kick', event.errMsg || '当前设备登录已失效，请重新登录');
         break;
       case 'OnUserTokenExpired':
         this.lastError = 'Token 已过期，请重新登录';
