@@ -24,7 +24,8 @@ import { onLogoutBroadcast } from '../../utils/authSession';
 import { soundPlayer } from '../../services/soundPlayer';
 import { isPageBackgrounded, showSystemNotification } from '../../services/systemNotify';
 import { rtcEvents } from '../../services/rtc/events';
-import { CallState } from '../../services/rtc/client';
+import { type ServerCall } from '../../services/rtc/client';
+import { waitingRingtoneCallID } from '../../features/calls/callRingtone';
 
 const nav = [
   { label: '消息', path: '/app/conversations', icon: <ChatBubbleOutlined /> },
@@ -55,6 +56,8 @@ export function AppShell() {
   const [toast, setToast] = useState('');
   const [searchOpen, setSearchOpen] = useState(false);
   const notifiedRef = useRef<Set<string>>(new Set());
+  const activeCallRef = useRef<ServerCall | null>(null);
+  const incomingCallsRef = useRef<ServerCall[]>([]);
 
   // 提前初始化提示音播放器：在任意点击/按键手势时解锁浏览器自动播放限制
   useEffect(() => {
@@ -99,13 +102,20 @@ export function AppShell() {
       void handleIncomingNotification(message);
     });
 
-    // 来电事件 → 循环播放 live.wav + 后台系统通知；接听/拒绝/挂断/取消后停止铃声
-    const stopIncomingRingtone = () => soundPlayer.stopRingtone();
-    const offIncomingCall = rtcEvents.on('incomingCall', (item) => {
-      if (item.calleeID !== user.userID) return;
+    // 来电/主叫回铃音统一由服务端通话状态驱动：主叫等待接听时循环 live.wav，
+    // 对方接听（Connected）、挂断/取消/拒绝或关闭铃声设置后立即停止。
+    const syncCallRingtone = () => {
       const prefs = useUiStore.getState();
       const ringEnabled = prefs.soundEnabled && prefs.ringSoundEnabled;
-      if (ringEnabled) void soundPlayer.playRingtone(item.callID);
+      const wantCallID = waitingRingtoneCallID(activeCallRef.current, incomingCallsRef.current, user.userID, ringEnabled);
+      if (wantCallID) void soundPlayer.playRingtone(wantCallID);
+      else soundPlayer.stopRingtone();
+    };
+    const offIncomingCall = rtcEvents.on('incomingCall', (item) => {
+      if (item.calleeID !== user.userID) return;
+      // 铃声由 syncCallRingtone 统一处理；这里只负责后台系统通知。
+      const prefs = useUiStore.getState();
+      const ringEnabled = prefs.soundEnabled && prefs.ringSoundEnabled;
       if (isPageBackgrounded()) {
         const video = Number(item.callType) === 2;
         showSystemNotification({
@@ -118,16 +128,16 @@ export function AppShell() {
       }
     });
     const offIncomingList = rtcEvents.on('incoming', (calls) => {
-      const stillRinging = calls.some((item) => (
-        item.calleeID === user.userID
-        && (Number(item.state) === CallState.Initiating || Number(item.state) === CallState.Ringing)
-      ));
-      if (!stillRinging) stopIncomingRingtone();
+      incomingCallsRef.current = calls;
+      syncCallRingtone();
     });
     const offCallState = rtcEvents.on('call', (next) => {
-      // 接听或主动发起通话后 call 变为非空，此时停止来电铃声
-      if (next) stopIncomingRingtone();
+      activeCallRef.current = next;
+      syncCallRingtone();
     });
+    const offCallConnected = rtcEvents.on('callConnected', () => { syncCallRingtone(); });
+    const offCallEnded = rtcEvents.on('callEnded', () => { syncCallRingtone(); });
+    const offUiPrefs = useUiStore.subscribe(() => { syncCallRingtone(); });
 
     // 多标签页同步：sessionStorage 不触发 storage 事件，由 BroadcastChannel 广播显式退出登录（WEB-03）
     const offLogoutBroadcast = onLogoutBroadcast(() => {
@@ -137,8 +147,8 @@ export function AppShell() {
     });
     return () => {
       offConn(); offBeat(); offErr(); offKick(); offSessionExpired(); offTotalUnread(); offSelfInfo(); offMessage();
-      offIncomingCall(); offIncomingList(); offCallState();
-      stopIncomingRingtone();
+      offIncomingCall(); offIncomingList(); offCallState(); offCallConnected(); offCallEnded(); offUiPrefs();
+      soundPlayer.stopRingtone();
       offLogoutBroadcast();
     };
   }, [navigate, setConnection, setDiagnostics, refreshUnread, setTotalUnread, setUser, user]);
