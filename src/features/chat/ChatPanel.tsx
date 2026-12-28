@@ -1165,6 +1165,9 @@ export function ChatPanel({ conversationID, peer, conversation, groupName, onBac
                   onToggleSelect={toggleSelect}
                   highlighted={highlightID === m.clientMsgID}
                   showReadReceipt={!isGroup}
+                  onCallRecordClick={!selectMode && !isGroup && otherID && !officialAccount && !callBusy
+                    ? (isVideo) => { void callApi.startCall(otherID, isVideo ? CallType.Video : CallType.Audio); }
+                    : undefined}
                 />
               </Fragment>
             );

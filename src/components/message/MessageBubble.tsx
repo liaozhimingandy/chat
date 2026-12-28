@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react';
 import {
-  Avatar, Box, Button, Checkbox, CircularProgress, Dialog, DialogContent, DialogTitle, IconButton, Link, Paper, Tooltip, Typography,
+  Avatar, Box, Button, ButtonBase, Checkbox, CircularProgress, Dialog, DialogContent, DialogTitle, IconButton, Link, Paper, Tooltip, Typography,
 } from '@mui/material';
 import {
   ArchiveOutlined, AudioFileOutlined, BrokenImageOutlined, CallOutlined, CodeOutlined, DescriptionOutlined, Download,
@@ -48,9 +48,11 @@ export interface MessageBubbleProps {
   mentionMe?: boolean;
   /** 是否显示单聊已读回执（仅自己发送成功的消息） */
   showReadReceipt?: boolean;
+  /** 点击通话记录重新发起同类型通话（参数：是否视频通话） */
+  onCallRecordClick?: (isVideo: boolean) => void;
 }
 
-export function MessageBubble({ message, mine, onRetry, showAvatar = true, showName = false, groupedWithPrev = false, onRequestMenu, selectMode = false, selected = false, onToggleSelect, highlighted = false, onLocateMessage, onLongPress, showTime = true, mentionMe = false, showReadReceipt = false }: MessageBubbleProps) {
+export function MessageBubble({ message, mine, onRetry, showAvatar = true, showName = false, groupedWithPrev = false, onRequestMenu, selectMode = false, selected = false, onToggleSelect, highlighted = false, onLocateMessage, onLongPress, showTime = true, mentionMe = false, showReadReceipt = false, onCallRecordClick }: MessageBubbleProps) {
   const longPressRef = useRef<number | null>(null);
   const longPressFiredRef = useRef(false);
   const clearLongPress = () => {
@@ -75,9 +77,9 @@ export function MessageBubble({ message, mine, onRetry, showAvatar = true, showN
       </Box>
     );
   }
-  // 通话记录（123 语音 / 124 视频）：居中记录条，参考 WhatsApp 的通话记录样式
+  // 通话记录（123 语音 / 124 视频）：居中记录条，参考 WhatsApp 的通话记录样式；点击重新发起同类型通话
   if (isCallRecordType(message.contentType)) {
-    return <CallRecordLine message={message} />;
+    return <CallRecordLine message={message} onClick={selectMode ? undefined : onCallRecordClick} />;
   }
 
   const sticker = message.contentType === ContentType.CUSTOM ? parseSticker(message.content) : undefined;
@@ -451,24 +453,43 @@ function renderContent(message: MessageData, mine: boolean, onLocateMessage?: (c
   }
 }
 
-/** 通话记录：居中的小胶囊，接通过的显示时长，未接通按状态用红色提示 */
-function CallRecordLine({ message }: { message: MessageData }) {
+/** 通话记录：居中的小胶囊，接通过的显示时长，未接通按状态用红色提示；可点击重新发起同类型通话 */
+function CallRecordLine({ message, onClick }: { message: MessageData; onClick?: (isVideo: boolean) => void }) {
   const record = parseCallRecord(message.content);
   const isVideo = message.contentType === ContentType.VIDEO_CALL || record?.callType === 'video';
   const status = callRecordStatusText(record);
   const missed = record?.status !== 'completed';
   const duration = record?.status === 'completed' && record.duration ? formatCallRecordDuration(record.duration) : '';
+  const pillSx = {
+    display: 'inline-flex', alignItems: 'center', gap: 0.75, px: 1.5, py: 0.55,
+    borderRadius: 99, bgcolor: 'action.hover', maxWidth: '85%',
+  };
+  const content = (
+    <>
+      {isVideo
+        ? <VideocamOutlined sx={{ fontSize: 17, color: missed ? 'error.main' : 'text.secondary' }} />
+        : <CallOutlined sx={{ fontSize: 17, color: missed ? 'error.main' : 'text.secondary' }} />}
+      <Typography variant="caption" sx={{ fontWeight: 650 }}>{isVideo ? '视频通话' : '语音通话'}</Typography>
+      {status && <Typography variant="caption" color={missed ? 'error.main' : 'text.secondary'}>{status}</Typography>}
+      {duration && <Typography variant="caption" color="text.secondary" sx={{ fontVariantNumeric: 'tabular-nums' }}>{duration}</Typography>}
+      <Typography variant="caption" color="text.secondary" sx={{ opacity: 0.65 }}>{formatTime(message.sendTime)}</Typography>
+    </>
+  );
+  const label = `${isVideo ? '视频通话' : '语音通话'}，点击重新发起${isVideo ? '视频通话' : '语音通话'}`;
   return (
     <Box sx={{ display: 'flex', justifyContent: 'center', my: 1, px: 2 }}>
-      <Box sx={{ display: 'inline-flex', alignItems: 'center', gap: 0.75, px: 1.5, py: 0.55, borderRadius: 99, bgcolor: 'action.hover', maxWidth: '85%' }}>
-        {isVideo
-          ? <VideocamOutlined sx={{ fontSize: 17, color: missed ? 'error.main' : 'text.secondary' }} />
-          : <CallOutlined sx={{ fontSize: 17, color: missed ? 'error.main' : 'text.secondary' }} />}
-        <Typography variant="caption" sx={{ fontWeight: 650 }}>{isVideo ? '视频通话' : '语音通话'}</Typography>
-        {status && <Typography variant="caption" color={missed ? 'error.main' : 'text.secondary'}>{status}</Typography>}
-        {duration && <Typography variant="caption" color="text.secondary" sx={{ fontVariantNumeric: 'tabular-nums' }}>{duration}</Typography>}
-        <Typography variant="caption" color="text.secondary" sx={{ opacity: 0.65 }}>{formatTime(message.sendTime)}</Typography>
-      </Box>
+      {onClick ? (
+        <ButtonBase
+          onClick={() => onClick(isVideo)}
+          aria-label={label}
+          title={label}
+          sx={{ ...pillSx, color: 'inherit', font: 'inherit', transition: 'background-color .15s', '&:hover': { bgcolor: 'action.selected' }, '&:active': { bgcolor: 'action.focus' } }}
+        >
+          {content}
+        </ButtonBase>
+      ) : (
+        <Box sx={pillSx}>{content}</Box>
+      )}
     </Box>
   );
 }
