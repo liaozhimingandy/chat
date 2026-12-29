@@ -169,6 +169,15 @@ export class WasmAIMClient {
   private connectPromise: Promise<void> | null = null;
   private historyCursor = new Map<string, string>();
   private latestOverrides = new Map<string, LatestPreview>();
+  /** 会话列表昵称/头像本地缓存：首屏先本地渲染，远程资料只在后台刷新并通知列表更新 */
+  private profileCache = new Map<string, { nickname: string; faceURL: string }>();
+  private groupMetaCache = new Map<string, { groupName: string; faceURL: string }>();
+  private remarkCache = new Map<string, string>();
+  private profilesFetchedAt = 0;
+  private profileFetchInFlight: Promise<void> | null = null;
+  private previewAttemptedAt = new Map<string, number>();
+  private previewFillInFlight: Promise<void> | null = null;
+  private conversationsRefreshTimer: number | null = null;
   private conversationOverrides = new Map<string, { isPinned?: boolean; recvMsgOpt?: number; draftText?: string; unreadCount?: number }>();
   private connectedAt = 0;
   private connectionWaiters: Array<{ resolve: () => void; reject: (error: Error) => void }> = [];
@@ -278,7 +287,7 @@ export class WasmAIMClient {
     if (resp.data.errCode !== 0 || !resp.data.data?.token) throw new AIMError(resp.data.errMsg || '登录失败', resp.data.errCode);
     this.token = resp.data.data.token;
     this.currentUser = resp.data.data.user;
-    this.latestOverrides.clear();
+    this.resetLocalConversationCaches();
     saveStoredSession(this.token, this.currentUser);
     await this.sdkLogin();
     return this.currentUser;
@@ -291,7 +300,7 @@ export class WasmAIMClient {
     if (resp.data.errCode !== 0 || !resp.data.data?.token) throw new AIMError(resp.data.errMsg || '注册失败', resp.data.errCode);
     this.token = resp.data.data.token;
     this.currentUser = resp.data.data.user;
-    this.latestOverrides.clear();
+    this.resetLocalConversationCaches();
     saveStoredSession(this.token, this.currentUser);
     await this.sdkLogin();
     return this.currentUser;
@@ -327,7 +336,7 @@ export class WasmAIMClient {
       throw new AIMError(error instanceof Error ? error.message : 'Token 校验失败', 1001);
     }
 
-    this.latestOverrides.clear();
+    this.resetLocalConversationCaches();
     this.historyCursor.clear();
     saveStoredSession(this.token, this.currentUser);
     await this.sdkLogin();
@@ -339,7 +348,7 @@ export class WasmAIMClient {
     this.token = '';
     this.currentUser = null;
     this.historyCursor.clear();
-    this.latestOverrides.clear();
+    this.resetLocalConversationCaches();
     this.connectedAt = 0;
     removeStoredSession();
     this.setState('disconnected');
@@ -352,7 +361,7 @@ export class WasmAIMClient {
     this.token = '';
     this.currentUser = null;
     this.historyCursor.clear();
-    this.latestOverrides.clear();
+    this.resetLocalConversationCaches();
     this.connectedAt = 0;
     removeStoredSession();
     this.setState('disconnected');
@@ -440,41 +449,153 @@ export class WasmAIMClient {
           failed: true,
         });
       }
+      const override = this.latestOverrides.get(c.conversationID);
+      if (override) this.applyLatestPreview(c, override);
     }
+    // 先用本地缓存的昵称/头像渲染，绝不在关键路径等待任何 HTTP 或逐会话历史回查。
+    this.applyCachedProfiles(conversations);
+    const sorted = conversations.sort((a, b) => (b.msgInfo?.latestMsgRecvTime ?? 0) - (a.msgInfo?.latestMsgRecvTime ?? 0));
+    this.scheduleConversationsEnrichment(conversations);
+    return sorted;
+  }
+
+  /** 把本地缓存的单聊昵称/备注/头像、群名称/头像套到会话列表（纯内存同步操作）。 */
+  private applyCachedProfiles(conversations: Conversation[]): void {
+    const uid = this.currentUser?.userID;
+    if (!uid) return;
+    for (const c of conversations) {
+      if (c.conversationID.startsWith('si_')) {
+        const other = conversationPeer(c.conversationID, uid);
+        const u = this.profileCache.get(other);
+        if (!u) continue;
+        c.displayName = this.remarkCache.get(other) || u.nickname || c.displayName;
+        if (u.faceURL) c.faceURL = u.faceURL;
+      } else if (c.conversationID.startsWith('sg_')) {
+        const g = this.groupMetaCache.get(c.conversationID.slice(3));
+        if (!g) continue;
+        if (g.groupName) c.displayName = g.groupName;
+        if (g.faceURL) c.faceURL = g.faceURL;
+      }
+    }
+  }
+
+  private resetLocalConversationCaches(): void {
+    this.latestOverrides.clear();
+    this.profileCache.clear();
+    this.groupMetaCache.clear();
+    this.remarkCache.clear();
+    this.previewAttemptedAt.clear();
+    this.profilesFetchedAt = 0;
+  }
+
+  /**
+   * 会话列表后台补全：远程资料（带 TTL/单飞，失败也不影响首屏）+ 缺失预览历史回查（逐条让出主线程）。
+   * 补全完成后通过 conversation 事件通知页面局部刷新，不阻塞点击、搜索或聊天。
+   */
+  private scheduleConversationsEnrichment(conversations: Conversation[]): void {
+    const user = this.currentUser;
+    if (!user || conversations.length === 0) return;
     const userIDs = new Set<string>();
     const groupIDs = new Set<string>();
     for (const c of conversations) {
       if (c.conversationID.startsWith('si_')) {
-        const other = conversationPeer(c.conversationID, this.currentUser!.userID);
+        const other = conversationPeer(c.conversationID, user.userID);
         if (other) userIDs.add(other);
-      } else if (c.conversationID.startsWith('sg_')) groupIDs.add(c.conversationID.slice(3));
+      } else if (c.conversationID.startsWith('sg_')) {
+        groupIDs.add(c.conversationID.slice(3));
+      }
     }
-    if (userIDs.size || groupIDs.size) {
-      try {
-        const [users, groups, friends] = await Promise.all([
-          userIDs.size ? this.getUsersInfo([...userIDs]) : Promise.resolve<AIMUser[]>([]),
-          groupIDs.size ? this.getGroupsInfo([...groupIDs]) : Promise.resolve<GroupInfo[]>([]),
-          userIDs.size ? this.getFriends().catch(() => [] as Friend[]) : Promise.resolve<Friend[]>([]),
-        ]);
-        const userMap = new Map(users.map((u) => [u.userID, u]));
-        const groupMap = new Map(groups.map((g) => [g.groupID, g]));
-        const remarkMap = new Map(friends.filter((f) => f.remark).map((f) => [f.friendUserID, f.remark]));
-        for (const c of conversations) {
-          if (c.conversationID.startsWith('si_')) {
-            const other = conversationPeer(c.conversationID, this.currentUser!.userID);
-            const u = userMap.get(other);
-            if (u) { c.displayName = remarkMap.get(other) || u.nickname || c.displayName; c.faceURL = u.faceURL || c.faceURL; }
-          } else if (c.conversationID.startsWith('sg_')) {
-            const g = groupMap.get(c.conversationID.slice(3));
-            if (g) { c.displayName = g.groupName || c.displayName; c.faceURL = g.faceURL || c.faceURL; }
+    const now = Date.now();
+    if ((userIDs.size || groupIDs.size) && !this.profileFetchInFlight && now - this.profilesFetchedAt > 15_000) {
+      this.profilesFetchedAt = now;
+      this.profileFetchInFlight = (async () => {
+        try {
+          const [users, groups, friends] = await Promise.all([
+            userIDs.size ? this.getUsersInfo([...userIDs]).catch(() => [] as AIMUser[]) : Promise.resolve<AIMUser[]>([]),
+            groupIDs.size ? this.getGroupsInfo([...groupIDs]).catch(() => [] as GroupInfo[]) : Promise.resolve<GroupInfo[]>([]),
+            userIDs.size ? this.getFriends().catch(() => [] as Friend[]) : Promise.resolve<Friend[]>([]),
+          ]);
+          let changed = false;
+          for (const u of users) {
+            if (!u.userID) continue;
+            const prev = this.profileCache.get(u.userID);
+            if (!prev || prev.nickname !== u.nickname || prev.faceURL !== u.faceURL) {
+              this.profileCache.set(u.userID, { nickname: u.nickname, faceURL: u.faceURL });
+              changed = true;
+            }
           }
+          for (const g of groups) {
+            if (!g.groupID) continue;
+            const prev = this.groupMetaCache.get(g.groupID);
+            if (!prev || prev.groupName !== g.groupName || prev.faceURL !== g.faceURL) {
+              this.groupMetaCache.set(g.groupID, { groupName: g.groupName, faceURL: g.faceURL });
+              changed = true;
+            }
+          }
+          for (const f of friends) {
+            if (!f.friendUserID) continue;
+            const remark = f.remark || '';
+            const prevRemark = this.remarkCache.get(f.friendUserID) ?? '';
+            if (remark !== prevRemark) {
+              if (remark) this.remarkCache.set(f.friendUserID, remark);
+              else this.remarkCache.delete(f.friendUserID);
+              changed = true;
+            }
+          }
+          if (changed) this.notifyConversationsChanged();
+        } catch {
+          /* 昵称/头像补全失败不影响会话列表，下个 TTL 窗口再刷新 */
+        } finally {
+          this.profileFetchInFlight = null;
         }
-      } catch { /* 昵称/头像补全失败不影响会话列表 */ }
+      })();
     }
-    // 会话行的 latestMsg 有两个已知问题：发送方本地不更新；有时只有类型没有正文。
-    // 统一从本地历史取每个会话真正的最新一条消息，与覆盖表、会话行取时间最新的作为预览。
-    await this.fillLatestPreviewFromHistory(conversations);
-    return conversations.sort((a, b) => (b.msgInfo?.latestMsgRecvTime ?? 0) - (a.msgInfo?.latestMsgRecvTime ?? 0));
+
+    const missingPreview = conversations.filter((c) =>
+      !WasmAIMClient.previewUsable(c.msgInfo) &&
+      now - (this.previewAttemptedAt.get(c.conversationID) ?? 0) > 30_000);
+    if (missingPreview.length > 0 && !this.previewFillInFlight) {
+      for (const c of missingPreview) this.previewAttemptedAt.set(c.conversationID, now);
+      this.previewFillInFlight = this.fillLatestPreviewInBackground(missingPreview).finally(() => {
+        this.previewFillInFlight = null;
+      });
+    }
+  }
+
+  private notifyConversationsChanged(): void {
+    if (this.conversationsRefreshTimer !== null) return;
+    this.conversationsRefreshTimer = window.setTimeout(() => {
+      this.conversationsRefreshTimer = null;
+      if (!this.currentUser) return;
+      // 复用 conversation 事件驱动消息页增量刷新；空 conversationID 不指向任何真实会话。
+      this.emit('conversation', {
+        conversationID: '', unreadCount: 0, isPinned: false, recvMsgOpt: 0,
+        displayName: '', faceURL: '',
+      });
+    }, 80);
+  }
+
+  /** 缺失预览的会话逐条回查本地历史，每条之间让出主线程，避免长列表卡住用户操作。 */
+  private async fillLatestPreviewInBackground(conversations: Conversation[]): Promise<void> {
+    let changed = false;
+    for (const c of conversations) {
+      try {
+        const raw = await this.goCall<string>('getAdvancedHistoryMessageList', genOperationID(), JSON.stringify({
+          conversationID: c.conversationID, startClientMsgID: '', count: 1, viewType: 1,
+        }));
+        const list = parseJson<{ messageList?: SdkMsg[] }>(raw)?.messageList ?? [];
+        const latest = list[list.length - 1];
+        const preview = latest ? this.latestPreviewOfSdkMsg(latest) : null;
+        if (preview) {
+          this.rememberLatest(c.conversationID, preview);
+          changed = true;
+        }
+      } catch {
+        /* 回查失败时继续用会话行 / 覆盖表兜底，下个窗口再试 */
+      }
+      await delay(0);
+    }
+    if (changed) this.notifyConversationsChanged();
   }
 
   /** 已知能直接渲染成文案的消息类型；其余（通知类/未知类型）视为需要回查。 */
@@ -555,33 +676,7 @@ export class WasmAIMClient {
     };
   }
 
-  private async fillLatestPreviewFromHistory(conversations: Conversation[]): Promise<Conversation[]> {
-    if (!conversations.length) return conversations;
-    // 历史查询走 wasm 单线程运行时，按 4 路分批并发，避免几十个会话同时打满内核。
-    const batch = 4;
-    for (let i = 0; i < conversations.length; i += batch) {
-      await Promise.all(conversations.slice(i, i + batch).map(async (c) => {
-        const existing = this.latestOverrides.get(c.conversationID);
-        try {
-          const raw = await this.goCall<string>('getAdvancedHistoryMessageList', genOperationID(), JSON.stringify({
-            conversationID: c.conversationID, startClientMsgID: '', count: 1, viewType: 1,
-          }));
-          const list = parseJson<{ messageList?: SdkMsg[] }>(raw)?.messageList ?? [];
-          const latest = list[list.length - 1];
-          if (latest) {
-            const preview = this.latestPreviewOfSdkMsg(latest);
-            if (preview) {
-              const winner = this.rememberLatest(c.conversationID, preview);
-              this.applyLatestPreview(c, winner);
-              return;
-            }
-          }
-        } catch { /* 回查失败时继续用会话行 / 覆盖表兜底 */ }
-        if (existing) this.applyLatestPreview(c, existing);
-      }));
-    }
-    return conversations;
-  }
+  
 
   /**
    * 历史消息分页。返回按时间升序（最旧 → 最新）排列。
@@ -1636,6 +1731,7 @@ export class WasmAIMClient {
           OnBlackAdded: 'blackAdded',
           OnBlackDeleted: 'blackDeleted',
         };
+        this.profilesFetchedAt = 0;
         this.emit('friend', { type: map[event.event], data: parseEventData(event.data) });
         break;
       }
@@ -1655,6 +1751,7 @@ export class WasmAIMClient {
           OnGroupMemberDeleted: 'memberRemoved',
           OnGroupMemberInfoChanged: 'memberInfoChanged',
         };
+        this.profilesFetchedAt = 0;
         const data = parseEventData(event.data);
         this.emit('group', { type: map[event.event], groupID: extractGroupID(data), data });
         break;

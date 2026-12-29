@@ -53,6 +53,8 @@ interface Props {
 
 const PAGE_SIZE = 30;
 const TIME_GAP_MS = 5 * 60 * 1000;
+/** 最近打开会话的历史首页内存缓存：切回会话时先本地立即渲染，再异步刷新合并。 */
+const historyPageCache = new Map<string, { messages: MessageData[]; nextCursor: string; isEnd: boolean }>();
 
 export function ChatPanel({ conversationID, peer, conversation, groupName, onBack, onOpenDetails, focusMessageID, initialUnread = 0, openSearchOnMount = false }: Props) {
   const me = useAuthStore((s) => s.user)!;
@@ -165,7 +167,17 @@ export function ChatPanel({ conversationID, peer, conversation, groupName, onBac
     pendingSendRef.current = 0; setSending(false); selectionRef.current = null;
     const initialDraft = getDraft(conversationID) || conversation?.draftText || '';
     textRef.current = initialDraft;
-    setMessages([]); setHasMore(true); setError(''); setText(initialDraft);
+    const cachedHistory = historyPageCache.get(conversationID);
+    cursorRef.current = '';
+    if (cachedHistory) {
+      setMessages(cachedHistory.messages);
+      setHasMore(!cachedHistory.isEnd);
+      cursorRef.current = cachedHistory.nextCursor;
+    } else {
+      setMessages([]);
+      setHasMore(true);
+    }
+    setError(''); setText(initialDraft);
     setReplyTarget(null); setSelectMode(false); setSelected(new Set()); setMenu(null); setEmojiOpen(false); setConfirmAction(null);
     setSearchOpen(false); setSearchHits([]); setSearchKeyword(''); setSearchError(''); setSearchPerformed(false);
     setNotice(''); setUnreadAnchorID(''); setMention(null); setMentionIndex(0); setDetail(null);
@@ -175,15 +187,12 @@ export function ChatPanel({ conversationID, peer, conversation, groupName, onBac
     if (typingIdleRef.current) { window.clearTimeout(typingIdleRef.current); typingIdleRef.current = null; }
     typingSentRef.current = false;
     focusHandledRef.current = '';
-    cursorRef.current = '';
     setNewBelow(0); setScrollDownVisible(false);
     if (!conversationID) return undefined;
     pendingScrollRef.current = 'bottom';
-    setInitialLoading(true);
+    setInitialLoading(!cachedHistory);
     aimClient.getHistoryPage(conversationID, '', PAGE_SIZE).then((page) => {
       if (cancelled) return;
-      // 历史首页返回前可能有实时消息先到，合并而不是覆盖，避免丢消息
-      setMessages((prev) => page.messages.reduce((acc, item) => mergeMessage(acc, item), prev));
       // 初始同步未完成时首页可能为空，不要用空游标覆盖同步完成后的游标
       if (page.nextCursor) {
         cursorRef.current = page.nextCursor;
@@ -191,6 +200,18 @@ export function ChatPanel({ conversationID, peer, conversation, groupName, onBac
       } else if (page.isEnd) {
         setHasMore(false);
       }
+      // 历史首页返回前可能有实时消息先到，合并而不是覆盖，避免丢消息
+      setMessages((prev) => {
+        const merged = page.messages.reduce((acc, item) => mergeMessage(acc, item), prev);
+        if (merged.length > 0) {
+          historyPageCache.set(conversationID, {
+            messages: merged,
+            nextCursor: cursorRef.current,
+            isEnd: page.isEnd || !cursorRef.current,
+          });
+        }
+        return merged;
+      });
       pendingScrollRef.current = 'bottom';
       // 进入会话自动标记已读（私聊和群聊一致），避免未读数停留
       if (page.messages.length) aimClient.markConversationRead(conversationID).catch(() => undefined);
