@@ -21,7 +21,7 @@ import { rtcEvents } from '../../services/rtc/events';
 import { directConversationID, groupConversationID, conversationPeer } from '../../utils/conversation';
 import { conversationPreview } from '../../utils/messagePreview';
 import { shortTime } from '../../utils/format';
-import { AIM_TEAM_DISPLAY_NAME, isAimTeam } from '../../utils/aimTeam';
+import { AIM_TEAM_DESCRIPTION, AIM_TEAM_DISPLAY_NAME, isAimTeam } from '../../utils/aimTeam';
 import { getDraft, subscribeDrafts } from '../../utils/drafts';
 import type { AIMUser, Conversation, GroupInfo, MessageData } from '../../types/aim';
 
@@ -456,6 +456,7 @@ function ConversationDetail({ conversation, onPatch, onMarkRead, onClear, onDele
   const me = useAuthStore((s) => s.user)!;
   const callApi = useCall();
   const otherID = isGroup ? '' : conversationPeer(conversation.conversationID, me.userID);
+  const officialAccount = !isGroup && isAimTeam(otherID);
   const userQuery = useQuery({ queryKey: ['user-detail', otherID], queryFn: () => aimClient.getUsersInfo([otherID]), enabled: !isGroup && Boolean(otherID) });
   const groupQuery = useQuery({ queryKey: ['group-detail', groupID], queryFn: () => aimClient.getGroupsInfo([groupID]), enabled: isGroup });
   const membersQuery = useQuery({ queryKey: ['group-members', groupID], queryFn: () => aimClient.getGroupMembers(groupID), enabled: isGroup });
@@ -474,24 +475,28 @@ function ConversationDetail({ conversation, onPatch, onMarkRead, onClear, onDele
   const user: AIMUser | undefined = userQuery.data?.[0];
   const group: GroupInfo | undefined = groupQuery.data?.[0];
   const members = membersQuery.data ?? [];
-  const name = isGroup ? (group?.groupName || conversation.displayName || groupID) : (conversation.displayName || user?.nickname || otherID);
+  const name = isGroup ? (group?.groupName || conversation.displayName || groupID)
+    : officialAccount ? AIM_TEAM_DISPLAY_NAME : (conversation.displayName || user?.nickname || otherID);
   const avatar = isGroup ? group?.faceURL : (user?.faceURL || conversation.faceURL);
   const callBusy = Boolean(callApi.call);
 
   return (
     <Box sx={{ p: 2, width: '100%' }}>
       <Stack direction="row" sx={{ alignItems: 'center',  mb: 2 }} >
-        <Typography style={{ fontWeight: 700 }} sx={{ flexGrow: 1 }}>{isGroup ? '群聊信息' : '聊天详情'}</Typography>
+        <Typography style={{ fontWeight: 700 }} sx={{ flexGrow: 1 }}>{isGroup ? '群聊信息' : officialAccount ? '官方账号资料' : '聊天详情'}</Typography>
         <IconButton size="small" onClick={onClose}><span aria-hidden style={{ fontSize: 18 }}>✕</span></IconButton>
       </Stack>
       <Stack spacing={1} sx={{ alignItems: 'center',  mb: 2 }} >
-        <Avatar src={avatar} sx={{ width: 64, height: 64, fontSize: 24 }}>{name.slice(0, 1)}</Avatar>
-        <Typography style={{ fontWeight: 650 }}>{name}</Typography>
-        <Typography variant="caption" color="text.secondary">{isGroup ? `群号 ${groupID}` : `用户 ID ${otherID}`}</Typography>
-        {!isGroup && user && <Typography variant="caption" color="text.secondary">昵称：{user.nickname || '(未设置)'}</Typography>}
+        <Avatar src={avatar} sx={{ width: 64, height: 64, fontSize: 24 }}>{officialAccount && !avatar ? <VerifiedOutlined sx={{ fontSize: 30 }} /> : name.slice(0, 1)}</Avatar>
+        <Stack direction="row" spacing={0.75} sx={{ alignItems: 'center' }}>
+          <Typography style={{ fontWeight: 650 }}>{name}</Typography>
+          {officialAccount && <VerifiedOutlined sx={{ fontSize: 17, color: 'primary.main' }} />}
+        </Stack>
+        <Typography variant="caption" color="text.secondary">{isGroup ? `群号 ${groupID}` : officialAccount ? AIM_TEAM_DESCRIPTION : `用户 ID ${otherID}`}</Typography>
+        {!isGroup && !officialAccount && user && <Typography variant="caption" color="text.secondary">昵称：{user.nickname || '(未设置)'}</Typography>}
         {isGroup && group && <Typography variant="caption" color="text.secondary">{group.memberCount || members.length} 名成员 · 群主 {group.ownerUserID}</Typography>}
       </Stack>
-      {!isGroup && (
+      {!isGroup && !officialAccount && (
         <Stack direction="row" spacing={1} sx={{ mb: 2 }}>
           <Button fullWidth variant="outlined" startIcon={<ChatBubbleOutlined />} disabled={!otherID} onClick={() => { onClose(); }}>当前聊天</Button>
           <Button fullWidth variant="outlined" startIcon={<PhoneOutlined />} disabled={!otherID || callBusy} onClick={() => otherID && void callApi.startCall(otherID, CallType.Audio)}>语音</Button>
@@ -523,7 +528,7 @@ function ConversationDetail({ conversation, onPatch, onMarkRead, onClear, onDele
         <Button color="inherit" startIcon={<DeleteSweepOutlined />} onClick={onClear} sx={{ justifyContent: 'flex-start' }}>清空本地聊天记录</Button>
         <Button color="error" startIcon={<DeleteOutlined />} onClick={onDelete} sx={{ justifyContent: 'flex-start' }}>删除会话</Button>
       </Stack>
-      <Typography variant="caption" color="text.disabled" sx={{ display: 'block', mt: 2 }}>删除会话仅从会话列表隐藏，不会删除好友或群组关系。</Typography>
+      <Typography variant="caption" color="text.disabled" sx={{ display: 'block', mt: 2 }}>{officialAccount ? '官方系统通知账号，仅用于接收平台服务通知。' : '删除会话仅从会话列表隐藏，不会删除好友或群组关系。'}</Typography>
     </Box>
   );
 }

@@ -7,13 +7,14 @@ import {
 import {
   ArrowBack, BlockOutlined, ChatBubbleOutlined, Close, DeleteForeverOutlined, DeleteOutlined, EditOutlined, Logout,
   PersonAddOutlined, PersonRemoveOutlined, PhoneOutlined, PushPin, PushPinOutlined, Search, ShieldOutlined,
-  Star, StarBorder, SwapHorizOutlined, VideocamOutlined,
+  Star, StarBorder, SwapHorizOutlined, VerifiedOutlined, VideocamOutlined,
 } from '@mui/icons-material';
 import { aimClient } from '../../services/aim/client';
 import { useAuthStore } from '../../stores/auth';
 import { useCall } from '../calls/CallProvider';
 import { CallType } from '../../services/rtc/client';
 import { loadFriendMeta, saveFriendMeta, type FriendMeta } from '../../utils/friendMeta';
+import { AIM_TEAM_DESCRIPTION, AIM_TEAM_DISPLAY_NAME, AIM_TEAM_USER_ID, isAimTeam } from '../../utils/aimTeam';
 import { MemberPicker, type PickerUser } from '../groups/MemberPicker';
 import type { Friend, GroupMember } from '../../types/aim';
 
@@ -38,6 +39,9 @@ export function ContactDetail({ selection, compact, onBack, onOpenChat, onOpenPr
   }
   if (selection.type === 'group') {
     return <GroupDetail groupID={selection.id} compact={compact} onBack={onBack} onOpenChat={onOpenChat} onDeleted={onDeleted} />;
+  }
+  if (isAimTeam(selection.id)) {
+    return <OfficialTeamDetail compact={compact} onBack={onBack} onOpenChat={onOpenChat} />;
   }
   return <FriendDetail friendUserID={selection.id} compact={compact} onBack={onBack} onOpenChat={onOpenChat} onDeleted={onDeleted} />;
 }
@@ -72,6 +76,35 @@ function SelfDetail({ compact, onBack, onOpenProfile }: { compact?: boolean; onB
         <Divider sx={{ my: 2.5 }} />
         <Typography variant="body2" color="text.secondary">这里展示的是你自己的通讯录身份。修改昵称、头像等资料请前往个人资料页。</Typography>
         <Button sx={{ mt: 2 }} variant="contained" startIcon={<EditOutlined />} onClick={onOpenProfile}>编辑个人资料</Button>
+        </Box>
+      </Box>
+    </Box>
+  );
+}
+
+function OfficialTeamDetail({ compact, onBack, onOpenChat }: {
+  compact?: boolean;
+  onBack: () => void;
+  onOpenChat: (target: { type: 'friend' | 'group'; id: string }) => void;
+}) {
+  const users = useQuery({ queryKey: ['user-detail', AIM_TEAM_USER_ID], queryFn: () => aimClient.getUsersInfo([AIM_TEAM_USER_ID]) });
+  const avatar = users.data?.[0]?.faceURL;
+  return (
+    <Box sx={{ display: 'flex', flexDirection: 'column', height: '100%', minHeight: 0 }} data-testid="contact-detail-official">
+      <DetailHeader title="官方账号" compact={compact} onBack={onBack} />
+      <Box sx={{ flexGrow: 1, overflowY: 'auto' }}>
+        <Box sx={{ p: { xs: 2, md: 2.5 }, maxWidth: 860 }}>
+          <Stack spacing={1.5} sx={{ alignItems: 'center', textAlign: 'center', py: 2 }}>
+            <Avatar src={avatar} sx={{ width: 72, height: 72 }}><VerifiedOutlined sx={{ fontSize: 34 }} /></Avatar>
+            <Stack direction="row" spacing={0.75} sx={{ alignItems: 'center' }}>
+              <Typography variant="h6" style={{ fontWeight: 700 }}>{AIM_TEAM_DISPLAY_NAME}</Typography>
+              <VerifiedOutlined color="primary" sx={{ fontSize: 19 }} />
+            </Stack>
+            <Chip size="small" label="官方账号" color="primary" variant="outlined" />
+            <Typography variant="body2" color="text.secondary">{AIM_TEAM_DESCRIPTION}</Typography>
+            <Button variant="contained" startIcon={<ChatBubbleOutlined />} onClick={() => onOpenChat({ type: 'friend', id: AIM_TEAM_USER_ID })}>发消息</Button>
+          </Stack>
+          <Alert severity="info">官方系统账号无需添加好友或加入黑名单，平台通知会直接发送到该会话。</Alert>
         </Box>
       </Box>
     </Box>
