@@ -1,21 +1,19 @@
-const env = import.meta.env;
-
 // Vite 的 MODE 是环境判断的权威来源：默认 vite build 为 production，开发服务器与 --mode test 等测试构建为非 production。
 // 不使用 VITE_AIM_ENV 的默认值推断，避免生产构建读取 .env 里的 development 而误开启开发工具。
-export const IS_PRODUCTION = env.MODE === 'production';
+export const IS_PRODUCTION = import.meta.env.MODE === 'production';
 export const IS_DEV_TEST_ENV = !IS_PRODUCTION;
-export const AIM_ENV = IS_PRODUCTION ? 'production' : ((env.VITE_AIM_ENV as string) || 'development');
+export const AIM_ENV = IS_PRODUCTION ? 'production' : ((import.meta.env.VITE_AIM_ENV as string) || 'development');
 
 // 应用名称按构建环境区分：生产 AIM，测试 AIM测试版。
 // 运维可直接改 VITE_AIM_APP_NAME（构建期变量）后重新构建，无需改代码。
-const configuredAppName = ((env.VITE_AIM_APP_NAME as string) || '').trim();
+const configuredAppName = ((import.meta.env.VITE_AIM_APP_NAME as string) || '').trim();
 export const APP_NAME = configuredAppName || (IS_PRODUCTION ? 'AIM' : 'AIM测试版');
 
 // 生产（GitHub Pages / 正式站点）不能依赖同源 /api、/gateway，也无法从 Pages 访问 localhost。
 // 默认指向 AIM 正式服务域名；仍允许通过构建期变量覆盖，但过滤掉误配的 localhost/相对路径，
 // 避免历史 Actions Variables 把测试机地址带进线上构建。
-const PROD_API_URL = 'https://api.aim.alsoapp.com';
-const PROD_GATEWAY_URL = 'wss://ws.aim.alsoapp.com';
+export const PROD_API_URL = 'https://api.aim.alsoapp.com/api';
+export const PROD_GATEWAY_URL = 'wss://ws.aim.alsoapp.com';
 const PROD_BROKER_URL = '/broker';
 const LOOPBACK_OR_RELATIVE = /^(?:\/|(?:https?|wss?):\/\/(?:localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\])(?::\d+)?(?:\/|$))/i;
 
@@ -25,15 +23,43 @@ function productionEndpoint(configured: string | undefined, fallback: string): s
   return value;
 }
 
-const configuredApiURL = (env.VITE_AIM_API_URL as string) || '';
-export const API_URL = IS_PRODUCTION ? productionEndpoint(configuredApiURL, PROD_API_URL) : (configuredApiURL || '/api');
+// 生产环境 API 基址必须固定为 https://api.aim.alsoapp.com/api：
+// Nginx 的 location /api/ 会剥离 /api 前缀后转发到业务路由，所以基址缺少 /api 会导致 404；
+// 误配成 www.alsoapp.com 等同源站点也会请求到错误的静态站点。build-time 变量只在域名与协议
+// 都匹配正式 API 时采纳，且无论变量是否带尾斜杠都归一化为规范基址。
+export function resolveProductionApiURL(configured: string | undefined): string {
+  const value = (configured || '').trim();
+  if (!value) return PROD_API_URL;
+  try {
+    const parsed = new URL(value);
+    if (parsed.protocol !== 'https:' || parsed.hostname !== 'api.aim.alsoapp.com') return PROD_API_URL;
+    return `${parsed.origin}/api`;
+  } catch {
+    return PROD_API_URL;
+  }
+}
+
+// 同理，正式 Gateway 只接受 wss://ws.aim.alsoapp.com，避免历史变量把测试机或错误域名带进线上。
+export function resolveProductionGatewayURL(configured: string | undefined): string {
+  const value = (configured || '').trim();
+  if (!value) return PROD_GATEWAY_URL;
+  try {
+    const parsed = new URL(value);
+    if (parsed.protocol !== 'wss:' || parsed.hostname !== 'ws.aim.alsoapp.com') return PROD_GATEWAY_URL;
+    return parsed.origin;
+  } catch {
+    return PROD_GATEWAY_URL;
+  }
+}
+
+const configuredApiURL = (import.meta.env.VITE_AIM_API_URL as string) || '';
+// 正式构建固定使用带 /api 的正式 API 基址，不再读取可能过期/误配的 VITE_AIM_API_URL。
+export const API_URL = IS_PRODUCTION ? PROD_API_URL : (configuredApiURL || '/api');
 const wsScheme = typeof location !== 'undefined' && location.protocol === 'https:' ? 'wss:' : 'ws:';
 const defaultGateway = typeof location !== 'undefined' ? `${wsScheme}//${location.host}/gateway` : 'ws://127.0.0.1:5173/gateway';
-const configuredGatewayURL = (env.VITE_AIM_GATEWAY_URL as string) || '';
-export const GATEWAY_URL = IS_PRODUCTION
-  ? productionEndpoint(configuredGatewayURL, PROD_GATEWAY_URL)
-  : (configuredGatewayURL || defaultGateway);
-const configuredBrokerURL = (env.VITE_AIM_BROKER_URL as string) || '';
+const configuredGatewayURL = (import.meta.env.VITE_AIM_GATEWAY_URL as string) || '';
+export const GATEWAY_URL = IS_PRODUCTION ? PROD_GATEWAY_URL : (configuredGatewayURL || defaultGateway);
+const configuredBrokerURL = (import.meta.env.VITE_AIM_BROKER_URL as string) || '';
 export const BROKER_URL = IS_PRODUCTION
   ? productionEndpoint(configuredBrokerURL, PROD_BROKER_URL)
   : (configuredBrokerURL || '/broker');
