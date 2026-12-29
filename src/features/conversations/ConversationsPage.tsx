@@ -23,6 +23,7 @@ import { conversationPreview } from '../../utils/messagePreview';
 import { shortTime } from '../../utils/format';
 import { AIM_TEAM_DESCRIPTION, AIM_TEAM_DISPLAY_NAME, isAimTeam } from '../../utils/aimTeam';
 import { getDraft, subscribeDrafts } from '../../utils/drafts';
+import { deleteHistoryPageCache } from '../../utils/historyCache';
 import type { AIMUser, Conversation, GroupInfo, MessageData } from '../../types/aim';
 
 export function ConversationsPage() {
@@ -218,6 +219,7 @@ export function ConversationsPage() {
     setActionError('');
     try {
       await aimClient.hideConversation(c.conversationID);
+      deleteHistoryPageCache(me.userID, c.conversationID);
       qc.setQueryData<Conversation[]>(['conversations'], (prev) => prev?.filter((item) => item.conversationID !== c.conversationID));
       if (activeID === c.conversationID) setParams({});
       qc.invalidateQueries({ queryKey: ['conversations'] });
@@ -231,6 +233,7 @@ export function ConversationsPage() {
     setActionError('');
     try {
       await aimClient.clearConversationMessages(c.conversationID);
+      deleteHistoryPageCache(me.userID, c.conversationID);
       patchCached(c.conversationID, { unreadCount: 0, msgInfo: undefined, draftText: undefined });
       setChatRefreshKey((k) => k + 1);
       qc.invalidateQueries({ queryKey: ['conversations'] });

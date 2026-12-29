@@ -16,6 +16,7 @@ import { useCall } from '../calls/CallProvider';
 import { aimClient } from '../../services/aim/client';
 import { bytesToBase64, encodeMessageText } from '../../services/aim-client/protocol';
 import { compareMessageOrder, newUUIDv7 } from '../../utils/message-order';
+import { historyCacheKey, getHistoryPageCache, setHistoryPageCache } from '../../utils/historyCache';
 import { useAuthStore } from '../../stores/auth';
 import { useUiStore } from '../../stores/ui';
 import { MessageBubble } from '../../components/message/MessageBubble';
@@ -53,8 +54,6 @@ interface Props {
 
 const PAGE_SIZE = 30;
 const TIME_GAP_MS = 5 * 60 * 1000;
-/** 最近打开会话的历史首页内存缓存：切回会话时先本地立即渲染，再异步刷新合并。 */
-const historyPageCache = new Map<string, { messages: MessageData[]; nextCursor: string; isEnd: boolean }>();
 
 export function ChatPanel({ conversationID, peer, conversation, groupName, onBack, onOpenDetails, focusMessageID, initialUnread = 0, openSearchOnMount = false }: Props) {
   const me = useAuthStore((s) => s.user)!;
@@ -140,6 +139,8 @@ export function ChatPanel({ conversationID, peer, conversation, groupName, onBac
   const pendingSendRef = useRef(0);
   const activeConvRef = useRef(conversationID);
   activeConvRef.current = conversationID;
+  const historyEpochRef = useRef(0);
+  const cacheKeyRef = useRef('');
   const selectionRef = useRef<{ start: number; end: number } | null>(null);
   const typingIdleRef = useRef<number | null>(null);
   const typingSentRef = useRef(false);
@@ -164,10 +165,15 @@ export function ChatPanel({ conversationID, peer, conversation, groupName, onBac
 
   useEffect(() => {
     let cancelled = false;
+    const epoch = ++historyEpochRef.current;
+    const cacheKey = historyCacheKey(me.userID, conversationID);
+    cacheKeyRef.current = cacheKey;
+    loadingMoreRef.current = false;
+    setLoadingMore(false);
     pendingSendRef.current = 0; setSending(false); selectionRef.current = null;
     const initialDraft = getDraft(conversationID) || conversation?.draftText || '';
     textRef.current = initialDraft;
-    const cachedHistory = historyPageCache.get(conversationID);
+    const cachedHistory = getHistoryPageCache(cacheKey);
     cursorRef.current = '';
     if (cachedHistory) {
       setMessages(cachedHistory.messages);
@@ -192,7 +198,7 @@ export function ChatPanel({ conversationID, peer, conversation, groupName, onBac
     pendingScrollRef.current = 'bottom';
     setInitialLoading(!cachedHistory);
     aimClient.getHistoryPage(conversationID, '', PAGE_SIZE).then((page) => {
-      if (cancelled) return;
+      if (cancelled || epoch !== historyEpochRef.current) return;
       // 初始同步未完成时首页可能为空，不要用空游标覆盖同步完成后的游标
       if (page.nextCursor) {
         cursorRef.current = page.nextCursor;
@@ -201,24 +207,14 @@ export function ChatPanel({ conversationID, peer, conversation, groupName, onBac
         setHasMore(false);
       }
       // 历史首页返回前可能有实时消息先到，合并而不是覆盖，避免丢消息
-      setMessages((prev) => {
-        const merged = page.messages.reduce((acc, item) => mergeMessage(acc, item), prev);
-        if (merged.length > 0) {
-          historyPageCache.set(conversationID, {
-            messages: merged,
-            nextCursor: cursorRef.current,
-            isEnd: page.isEnd || !cursorRef.current,
-          });
-        }
-        return merged;
-      });
+      setMessages((prev) => page.messages.reduce((acc, item) => mergeMessage(acc, item), prev));
       pendingScrollRef.current = 'bottom';
       // 进入会话自动标记已读（私聊和群聊一致），避免未读数停留
       if (page.messages.length) aimClient.markConversationRead(conversationID).catch(() => undefined);
     }).catch((e) => {
-      if (!cancelled) setError(e instanceof Error ? e.message : '历史消息加载失败');
+      if (!cancelled && epoch === historyEpochRef.current) setError(e instanceof Error ? e.message : '历史消息加载失败');
     }).finally(() => {
-      if (!cancelled) setInitialLoading(false);
+      if (!cancelled && epoch === historyEpochRef.current) setInitialLoading(false);
     });
     const offRevoked = aimClient.subscribeEvents('messageRevoked', (info) => {
       if (!info.clientMsgID && !info.serverMsgID) return;
@@ -301,7 +297,7 @@ export function ChatPanel({ conversationID, peer, conversation, groupName, onBac
     // 登录后或断网重连后 SDK 才完成服务端同步；重新合并最新一页，避免页面停在“还没有消息”
     const refreshLatestHistory = () => {
       aimClient.getHistoryPage(conversationID, '', PAGE_SIZE).then((page) => {
-        if (cancelled || !page.messages.length) return;
+        if (cancelled || epoch !== historyEpochRef.current || !page.messages.length) return;
         setMessages((prev) => page.messages.reduce((acc, item) => mergeMessage(acc, item), prev));
         if (!cursorRef.current && page.nextCursor) {
           cursorRef.current = page.nextCursor;
@@ -337,6 +333,18 @@ export function ChatPanel({ conversationID, peer, conversation, groupName, onBac
       stopRecordingCleanup();
     };
   }, [conversationID, me.userID, queryClient, isGroup]);
+
+  // 任何消息变更（新消息、撤回、删除、已读回执、加载更早页）都同步回当前账号+会话的缓存，
+  // 避免切回会话时缓存中的旧消息把已撤回/已删除消息重新展示出来。
+  useEffect(() => {
+    const key = historyCacheKey(me.userID, conversationID);
+    if (cacheKeyRef.current !== key || messages.length === 0) return;
+    setHistoryPageCache(key, {
+      messages,
+      nextCursor: cursorRef.current,
+      isEnd: !hasMore || !cursorRef.current,
+    });
+  }, [messages, hasMore, conversationID, me.userID]);
 
   useEffect(() => {
     if (openSearchOnMount) setSearchOpen(true);
@@ -432,10 +440,14 @@ export function ChatPanel({ conversationID, peer, conversation, groupName, onBac
 
   const loadMore = async () => {
     if (loadingMoreRef.current || !hasMore || !cursorRef.current) return;
+    const requestEpoch = historyEpochRef.current;
+    const requestConvID = conversationID;
     loadingMoreRef.current = true;
     setLoadingMore(true);
     try {
-      const page = await aimClient.getHistoryPage(conversationID, cursorRef.current, PAGE_SIZE);
+      const page = await aimClient.getHistoryPage(requestConvID, cursorRef.current, PAGE_SIZE);
+      // 快速切换会话后，旧会话的翻页结果不能写入新会话的消息/游标
+      if (requestEpoch !== historyEpochRef.current || activeConvRef.current !== requestConvID) return;
       if (page.messages.length === 0) { setHasMore(false); return; }
       const el = scrollRef.current;
       pendingPrependRef.current = el ? { height: el.scrollHeight, top: el.scrollTop } : null;
@@ -443,10 +455,12 @@ export function ChatPanel({ conversationID, peer, conversation, groupName, onBac
       cursorRef.current = page.nextCursor || cursorRef.current;
       setHasMore(!page.isEnd);
     } catch (e) {
-      setError(e instanceof Error ? e.message : '加载更多失败');
+      if (requestEpoch === historyEpochRef.current) setError(e instanceof Error ? e.message : '加载更多失败');
     } finally {
-      loadingMoreRef.current = false;
-      setLoadingMore(false);
+      if (requestEpoch === historyEpochRef.current) {
+        loadingMoreRef.current = false;
+        setLoadingMore(false);
+      }
     }
   };
 
@@ -925,6 +939,7 @@ export function ChatPanel({ conversationID, peer, conversation, groupName, onBac
   };
 
   const runSearch = async () => {
+    const requestEpoch = historyEpochRef.current;
     setSearchBusy(true);
     setSearchPerformed(true);
     setSearchHits([]);
@@ -952,11 +967,12 @@ export function ChatPanel({ conversationID, peer, conversation, groupName, onBac
         return;
       }
       const hits = await aimClient.searchMessages(params);
+      if (requestEpoch !== historyEpochRef.current) return;
       setSearchHits(hits);
     } catch (e) {
-      setSearchError(e instanceof Error ? e.message : '搜索消息失败');
+      if (requestEpoch === historyEpochRef.current) setSearchError(e instanceof Error ? e.message : '搜索消息失败');
     } finally {
-      setSearchBusy(false);
+      if (requestEpoch === historyEpochRef.current) setSearchBusy(false);
     }
   };
 
@@ -983,24 +999,28 @@ export function ChatPanel({ conversationID, peer, conversation, groupName, onBac
   /** 点击引用卡片：定位原消息；如果不在当前已加载页，最多向前翻 5 页历史再定位 */
   const locateMessageByID = async (id: string) => {
     if (!id) return;
+    const requestEpoch = historyEpochRef.current;
+    const requestConvID = conversationID;
     let all = messages;
     if (!all.some((m) => m.clientMsgID === id)) {
       let cursor = cursorRef.current;
       let more = hasMore;
       for (let pageNo = 0; pageNo < 5 && more && cursor; pageNo += 1) {
         try {
-          const page = await aimClient.getHistoryPage(conversationID, cursor, PAGE_SIZE);
+          const page = await aimClient.getHistoryPage(requestConvID, cursor, PAGE_SIZE);
+          if (requestEpoch !== historyEpochRef.current || activeConvRef.current !== requestConvID) return;
           all = mergeOlderMessages(all, page.messages);
           cursor = page.nextCursor;
           more = !page.isEnd;
           if (all.some((m) => m.clientMsgID === id)) {
             cursorRef.current = cursor;
             setHasMore(more);
-            setMessages(all);
+            // 翻页期间实时到达的新消息必须保留
+            setMessages((prev) => all.reduce((acc, item) => mergeMessage(acc, item), prev));
             break;
           }
         } catch (e) {
-          setError(e instanceof Error ? e.message : '加载历史消息失败');
+          if (requestEpoch === historyEpochRef.current) setError(e instanceof Error ? e.message : '加载历史消息失败');
           return;
         }
       }
@@ -1440,7 +1460,10 @@ export function ChatPanel({ conversationID, peer, conversation, groupName, onBac
           setNotice(`已转发 ${countSent} 条消息至 ${target.name}`);
           queryClient.invalidateQueries({ queryKey: ['conversations'] });
           if (targetCID === conversationID) {
-            aimClient.getHistoryPage(conversationID, '', PAGE_SIZE).then((page) => {
+            const requestEpoch = historyEpochRef.current;
+            const requestConvID = conversationID;
+            aimClient.getHistoryPage(requestConvID, '', PAGE_SIZE).then((page) => {
+              if (requestEpoch !== historyEpochRef.current || activeConvRef.current !== requestConvID) return;
               if (page.messages.length) setMessages((prev) => page.messages.reduce((acc, item) => mergeMessage(acc, item), prev));
             }).catch(() => undefined);
           }

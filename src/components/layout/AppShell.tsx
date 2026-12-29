@@ -20,6 +20,7 @@ import { conversationPreview } from '../../utils/messagePreview';
 import { directConversationID, groupConversationID } from '../../utils/conversation';
 import { decodeMessageText } from '../../services/aim-client/protocol';
 import { clearAllDrafts } from '../../utils/drafts';
+import { clearHistoryPageCache } from '../../utils/historyCache';
 import { onLogoutBroadcast } from '../../utils/authSession';
 import { soundPlayer } from '../../services/soundPlayer';
 import { isPageBackgrounded, showSystemNotification } from '../../services/systemNotify';
@@ -82,6 +83,7 @@ export function AppShell() {
     const goLogin = (message: string) => {
       sessionStorage.setItem('aim.loginNotice', message || '登录已过期，请重新登录');
       aimClient.clearSession();
+      clearHistoryPageCache();
       clearQrCredentials();
       setUser(null);
       navigate('/login', { replace: true });
@@ -142,6 +144,7 @@ export function AppShell() {
     // 多标签页同步：sessionStorage 不触发 storage 事件，由 BroadcastChannel 广播显式退出登录（WEB-03）
     const offLogoutBroadcast = onLogoutBroadcast(() => {
       aimClient.clearSession();
+      clearHistoryPageCache();
       setUser(null);
       navigate('/login', { replace: true });
     });
@@ -267,7 +270,7 @@ export function AppShell() {
       <Menu anchorEl={anchor} open={Boolean(anchor)} onClose={() => setAnchor(null)}>
         <MenuItem onClick={() => { setAnchor(null); navigate('/app/profile'); }}>个人资料</MenuItem>
         <MenuItem onClick={() => { setAnchor(null); navigate('/app/settings'); }}>设置</MenuItem>
-        <MenuItem onClick={async () => { setAnchor(null); clearAllDrafts(); await aimClient.logout(); clearQrCredentials(); navigate('/login'); }}><ListItemIcon><Logout fontSize="small" /></ListItemIcon>退出登录</MenuItem>
+        <MenuItem onClick={async () => { setAnchor(null); clearAllDrafts(); clearHistoryPageCache(); await aimClient.logout(); clearQrCredentials(); navigate('/login'); }}><ListItemIcon><Logout fontSize="small" /></ListItemIcon>退出登录</MenuItem>
       </Menu>
     </>
   );
