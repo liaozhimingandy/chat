@@ -329,7 +329,7 @@ export function ConversationsPage() {
                   }}>
                   <ListItemAvatar>
                     <Badge badgeContent={c.unreadCount || 0} color={muted ? 'default' : 'error'} max={99}>
-                      <Avatar src={isAimTeam(conversationPeer(c.conversationID, me.userID)) ? undefined : c.faceURL} sx={{ width: 42, height: 42, ...(isActive ? { bgcolor: 'primary.contrastText', color: 'primary.main' } : {}) }}>{isAimTeam(conversationPeer(c.conversationID, me.userID)) ? <VerifiedOutlined sx={{ fontSize: 22 }} /> : (c.displayName || '?').slice(0, 1)}</Avatar>
+                      <Avatar src={c.faceURL || undefined} sx={{ width: 42, height: 42, ...(isActive ? { bgcolor: 'primary.contrastText', color: 'primary.main' } : {}) }}>{c.faceURL ? undefined : isAimTeam(conversationPeer(c.conversationID, me.userID)) ? <VerifiedOutlined sx={{ fontSize: 22 }} /> : (c.displayName || '?').slice(0, 1)}</Avatar>
                     </Badge>
                   </ListItemAvatar>
                   <ListItemText
