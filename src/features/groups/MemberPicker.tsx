@@ -4,6 +4,7 @@ import {
 } from '@mui/material';
 import { PersonSearchOutlined } from '@mui/icons-material';
 import { aimClient } from '../../services/aim/client';
+import { userDisplayName } from '../../utils/displayName';
 import type { Friend } from '../../types/aim';
 
 export interface PickerUser {
@@ -26,7 +27,7 @@ interface MemberPickerProps {
 }
 
 function friendDisplayName(friend: { friendUserID: string; friendNickname?: string; remark?: string }) {
-  return friend.remark?.trim() || friend.friendNickname?.trim() || friend.friendUserID;
+  return userDisplayName(friend.remark || friend.friendNickname, friend.friendUserID, '好友');
 }
 
 function toPickerUser(friend: Friend): PickerUser {
@@ -39,11 +40,11 @@ function toPickerUser(friend: Friend): PickerUser {
 
 /**
  * 微信风格的成员选择器：
- * - 好友列表多选，支持按昵称/备注/用户 ID 本地筛选
- * - 支持按用户 ID 搜索全站用户并加入选择（覆盖非好友邀请）
+ * - 好友列表多选，支持按昵称/备注本地筛选
+ * - 支持按账号搜索全站用户并加入选择（覆盖非好友邀请）
  */
 export function MemberPicker({
-  friends, loading, loadError, selected, onChange, excludeIDs = [], selfID, inputLabel = '搜索好友或输入用户 ID', emptyHint,
+  friends, loading, loadError, selected, onChange, excludeIDs = [], selfID, inputLabel = '搜索好友或输入账号', emptyHint,
 }: MemberPickerProps) {
   const [filter, setFilter] = useState('');
   const [searching, setSearching] = useState(false);
@@ -74,16 +75,22 @@ export function MemberPicker({
   };
 
   const searchByUserID = async () => {
-    const userID = filter.trim();
-    if (!userID) return;
+    const raw = filter.trim();
+    if (!raw) return;
     setSearching(true); setSearchError(''); setSearchResult(null);
     try {
-      const users = await aimClient.getUsersInfo([userID]);
-      const found = users.find((u) => u.userID === userID) || users[0];
+      let found = null as { userID: string; nickname: string; faceURL?: string } | null;
+      if (/^[A-Za-z][A-Za-z0-9_]{2,31}$/.test(raw) && !raw.includes('-')) {
+        found = await aimClient.searchByUserName(raw).catch(() => null);
+      }
+      if (!found) {
+        const users = await aimClient.getUsersInfo([raw]);
+        found = users.find((u) => u.userID === raw) || users[0] || null;
+      }
       if (found?.userID) {
-        setSearchResult({ userID: found.userID, nickname: found.nickname || found.userID, faceURL: found.faceURL || '' });
+        setSearchResult({ userID: found.userID, nickname: userDisplayName(found.nickname, found.userID), faceURL: found.faceURL || '' });
       } else {
-        setSearchError('未找到该用户，请检查用户 ID 是否正确');
+        setSearchError('未找到该用户，请检查账号是否正确');
       }
     } catch (e) {
       setSearchError(e instanceof Error ? e.message : '用户搜索失败');
@@ -112,8 +119,8 @@ export function MemberPicker({
         onKeyDown={(e) => {
           if (e.key === 'Enter') { e.preventDefault(); void searchByUserID(); }
         }}
-        placeholder="输入昵称、备注或用户 ID"
-        helperText="好友列表实时筛选；如需邀请非好友，可输入完整用户 ID 后按回车搜索"
+        placeholder="输入昵称、备注或账号"
+        helperText="好友列表实时筛选；如需邀请非好友，可输入对方账号后按回车搜索"
         slotProps={{ input: { startAdornment: <PersonSearchOutlined fontSize="small" sx={{ mr: 1, color: 'text.secondary' }} /> } }}
       />
 
@@ -129,8 +136,8 @@ export function MemberPicker({
                 data-user-id={user.userID}
                 data-testid="selected-member"
                 size="small"
-                avatar={<Avatar src={user.faceURL}>{user.nickname.slice(0, 1)}</Avatar>}
-                label={user.nickname || user.userID}
+                avatar={<Avatar src={user.faceURL}>{(userDisplayName(user.nickname, user.userID, '成员')).slice(0, 1)}</Avatar>}
+                label={userDisplayName(user.nickname, user.userID, '成员')}
                 onDelete={() => toggle(user)}
               />
             ))}
@@ -147,7 +154,7 @@ export function MemberPicker({
             disabled={searching}
             onClick={() => void searchByUserID()}
           >
-            {searching ? '搜索中…' : `按用户 ID 搜索“${filter.trim()}”`}
+            {searching ? '搜索中…' : `按账号搜索“${filter.trim()}”`}
           </Button>
           {searchError && <Typography variant="caption" color="error">{searchError}</Typography>}
         </Stack>
@@ -176,7 +183,7 @@ export function MemberPicker({
               </ListItemAvatar>
               <ListItemText
                 primary={searchResult.nickname}
-                secondary={`${searchResult.userID} · ${resultSelf ? '这是你自己' : resultExcluded ? '已在群中' : selectedIDs.has(searchResult.userID) ? '已选择' : '用户 ID 搜索结果'}`}
+                secondary={resultSelf ? '这是你自己' : resultExcluded ? '已在群中' : selectedIDs.has(searchResult.userID) ? '已选择' : '账号搜索结果'}
                 slotProps={{ primary: { noWrap: true }, secondary: { noWrap: true } }}
               />
             </ListItemButton>
@@ -189,7 +196,7 @@ export function MemberPicker({
         {!loading && loadError && <Typography variant="body2" color="error" sx={{ p: 2 }}>{loadError}</Typography>}
         {!loading && !loadError && filteredFriends.length === 0 && (
           <Typography variant="body2" color="text.secondary" sx={{ p: 3, textAlign: 'center' }}>
-            {q ? '没有匹配的好友，可点击上方按钮按用户 ID 搜索' : (emptyHint || '暂无好友，可输入用户 ID 搜索邀请')}
+            {q ? '没有匹配的好友，可点击上方按钮按账号搜索' : (emptyHint || '暂无好友，可输入账号搜索邀请')}
           </Typography>
         )}
         {!loading && !loadError && filteredFriends.length > 0 && (
@@ -216,8 +223,7 @@ export function MemberPicker({
                     </ListItemAvatar>
                     <ListItemText
                       primary={user.nickname}
-                      secondary={user.userID}
-                      slotProps={{ primary: { noWrap: true, sx: { fontWeight: checked ? 600 : 400 } }, secondary: { noWrap: true } }}
+                      slotProps={{ primary: { noWrap: true, sx: { fontWeight: checked ? 600 : 400 } } }}
                     />
                   </ListItemButton>
                 </ListItem>

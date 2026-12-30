@@ -8,7 +8,8 @@ import { useAuthStore } from '../../stores/auth';
 import { ConnectionSettings } from './ConnectionSettings';
 import { QrLoginPanel } from './QrLoginPanel';
 import { ALLOW_SERVER_CONFIG, ALLOW_TOKEN_LOGIN, APP_NAME, IS_DEV_TEST_ENV } from '../../config';
-import { saveQrCredentials, type QrLoginToken } from '../../services/auth/qrLogin';
+import { clearQrCredentials, saveQrCredentials, type QrLoginToken } from '../../services/auth/qrLogin';
+import { isSessionAuthFailure } from '../../utils/authSession';
 
 type LoginMode = 'qr' | 'token';
 
@@ -59,14 +60,17 @@ export function LoginPage() {
   // 扫码确认后：服务端已为该浏览器单独创建 Device + Session，这里用它的 AIM Token 建连。
   const handleQrSuccess = useCallback(async (login: QrLoginToken) => {
     setError('');
+    // 先落盘刷新凭证：loginWithToken 内部会做旧 SDK 清态/建连，任一步网络抖动时 Refresh Token 已可用，
+    // 后续续期不依赖这次登录流程一定无异常完成。
+    saveQrCredentials(login);
     try {
       const user = await aimClient.loginWithToken(login.access_token, login.user_id);
-      saveQrCredentials(login);
       // 登录页可能早于 Bootstrap 的 ready 状态完成切换：先把 ready 置 true，防止 AppShell 首帧返回空
       setReady(true);
       setUser(user);
       navigate('/app/conversations', { replace: true });
     } catch (err) {
+      if (isSessionAuthFailure(err)) clearQrCredentials();
       setError(err instanceof Error ? err.message : '扫码登录失败');
     }
   }, [navigate, setReady, setUser]);
@@ -121,11 +125,11 @@ export function LoginPage() {
                     helperText="支持带 Bearer 前缀；Token 只保存在当前浏览器"
                   />
                   <TextField
-                    label="用户 ID（可选）"
+                    label="账号标识（可选）"
                     value={tokenUserID}
                     onChange={(e) => setTokenUserID(e.target.value)}
                     fullWidth
-                    helperText="留空时从 JWT 的 UserID 自动解析"
+                    helperText="留空时从 Token 自动解析"
                   />
                   <Button type="submit" variant="contained" size="large" disabled={busy || !tokenValue.trim()}>
                     {busy ? <CircularProgress size={22} color="inherit" /> : '用 Token 进入'}

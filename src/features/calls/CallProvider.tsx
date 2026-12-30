@@ -166,7 +166,7 @@ function IncomingCallScreen({ api, incoming }: { api: CallApi; incoming: ServerC
   const peerID = item.callerID === me?.userID ? item.calleeID : item.callerID;
   const person = usePerson(peerID);
   const isVideo = item.callType === CallType.Video;
-  const name = person.name || peerID;
+  const name = person.name || '用户';
   const [maximized, setMaximized] = useState(false);
   const { pos, dragging, dragHandleProps } = useFloatingWindow(maximized);
 
@@ -215,7 +215,7 @@ function ActiveCallScreen({ api, call, mediaState }: { api: CallApi; call: Serve
   const { micEnabled, cameraEnabled, remoteStreams, localVideoStream } = api;
   const peerID = call.callerID === me?.userID ? call.calleeID : call.callerID;
   const person = usePerson(peerID);
-  const name = person.name || peerID || call.roomName;
+  const name = person.name || '用户';
   const isVideo = call.callType === CallType.Video;
   const state = Number(call.state);
   const connected = state === CallState.Connected;
@@ -482,7 +482,7 @@ function usePerson(userID: string) {
     staleTime: 60_000,
     retry: 0,
   });
-  return { name: query.data?.nickname || '', faceURL: query.data?.faceURL || '' };
+  return { name: query.data?.nickname && query.data.nickname !== userID ? query.data.nickname : '', faceURL: query.data?.faceURL || '' };
 }
 
 function AudioTile({ stream }: { stream: MediaStream }) {

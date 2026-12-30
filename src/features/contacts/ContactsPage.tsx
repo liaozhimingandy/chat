@@ -16,6 +16,7 @@ import { directConversationID, groupConversationID } from '../../utils/conversat
 import { loadFriendMeta, saveFriendMeta, type FriendMeta } from '../../utils/friendMeta';
 import { MemberPicker, type PickerUser } from '../groups/MemberPicker';
 import { ContactDetail, type ContactSelection } from './ContactDetail';
+import { groupDisplayName, safeNickname, userDisplayName } from '../../utils/displayName';
 import type { AIMUser, Friend } from '../../types/aim';
 
 const INITIALS = ['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'J', 'K', 'L', 'M', 'N', 'O', 'P', 'Q', 'R', 'S', 'T', 'W', 'X', 'Y', 'Z'];
@@ -187,7 +188,7 @@ export function ContactsPage() {
         if (byName) { setSearchResult(byName); return; }
       }
       const users = await aimClient.getUsersInfo([keyword]);
-      if (users[0]) setSearchResult(users[0]); else setSearchError('未找到该用户名或用户 ID 对应的用户');
+      if (users[0]) setSearchResult(users[0]); else setSearchError('未找到该用户');
     } catch (e) { setSearchError(e instanceof Error ? e.message : '查询失败'); } finally { setBusy(false); }
   };
   const addFriend = async () => {
@@ -195,7 +196,7 @@ export function ContactsPage() {
     setBusy(true); setSearchError('');
     try {
       await aimClient.addFriend(searchResult.userID);
-      setSearchOk(`已向 ${searchResult.nickname || searchResult.userID} 发送好友申请`);
+      setSearchOk(`已向 ${userDisplayName(searchResult.nickname, searchResult.userID)} 发送好友申请`);
       setSearchResult(null); setSearchID('');
       void qc.invalidateQueries({ queryKey: ['friend-requests'] });
     } catch (e) { setSearchError(e instanceof Error ? e.message : '好友申请失败'); } finally { setBusy(false); }
@@ -209,7 +210,7 @@ export function ContactsPage() {
     }
   };
 
-  const autoGroupName = useMemo(() => createSelected.slice(0, 3).map((u) => u.nickname || u.userID).join('、'), [createSelected]);
+  const autoGroupName = useMemo(() => createSelected.slice(0, 3).map((u) => userDisplayName(u.nickname, u.userID, '成员')).join('、'), [createSelected]);
   const openCreate = () => { setCreateName(''); setCreateSelected([]); setCreateError(''); setCreateOpen(true); };
   const createGroup = async () => {
     if (createSelected.length === 0) { setCreateError('请至少选择 1 位成员'); return; }
@@ -241,7 +242,7 @@ export function ContactsPage() {
           <Tooltip title="添加朋友"><IconButton size="small" aria-label="添加朋友" onClick={() => { setSearchOpen(true); setSearchOk(''); setSearchError(''); }}><PersonAdd fontSize="small" /></IconButton></Tooltip>
         </Stack>
         <TextField
-          size="small" fullWidth placeholder="搜索好友 / 群组 / 用户名 / 用户ID" value={filter} onChange={(e) => setFilter(e.target.value)}
+          size="small" fullWidth placeholder="搜索好友 / 群组 / 用户名" value={filter} onChange={(e) => setFilter(e.target.value)}
           slotProps={{ input: { startAdornment: <InputAdornment position="start"><Search fontSize="small" /></InputAdornment> } }}
         />
         <FormControl size="small" fullWidth sx={{ mt: 1 }}>
@@ -289,12 +290,12 @@ export function ContactsPage() {
               return (
                 <ListItemButton key={g.groupID} selected={active} data-group-id={g.groupID} data-active={active ? 'true' : 'false'} onClick={() => select({ type: 'group', id: g.groupID })} sx={itemSx(active)}>
                   <ListItemAvatar sx={{ minWidth: 46 }}>
-                    <Avatar src={g.faceURL} sx={{ width: 38, height: 38, ...(active ? { bgcolor: 'primary.contrastText', color: 'primary.main' } : {}) }}>{g.groupName?.slice(0, 1) || 'G'}</Avatar>
+                    <Avatar src={g.faceURL} sx={{ width: 38, height: 38, ...(active ? { bgcolor: 'primary.contrastText', color: 'primary.main' } : {}) }}>{groupDisplayName(g.groupName, g.groupID, '群聊').slice(0, 1)}</Avatar>
                   </ListItemAvatar>
                   <ListItemText
                     primary={
                       <Stack direction="row" spacing={0.5} sx={{ alignItems: 'center' }}>
-                        <Typography variant="body2" sx={{ fontWeight: 600, flexGrow: 1, minWidth: 0 }} noWrap>{g.groupName || g.groupID}</Typography>
+                        <Typography variant="body2" sx={{ fontWeight: 600, flexGrow: 1, minWidth: 0 }} noWrap>{groupDisplayName(g.groupName, g.groupID, '群聊')}</Typography>
                         {g.ownerUserID === me.userID && <Chip size="small" label="群主" sx={{ height: 17, fontSize: 10, ...(active ? { color: 'inherit', borderColor: 'currentColor' } : {}) }} variant="outlined" />}
                       </Stack>
                     }
@@ -337,7 +338,7 @@ export function ContactsPage() {
                   <Typography variant="caption" sx={{ fontWeight: 750, fontSize: 11.5 }}>{section.letter}（{section.items.length}）</Typography>
                 </Box>
                 {!collapsed.has(section.letter) && section.items.map((f) => {
-                  const display = f.remark || f.friendNickname || f.friendUserID;
+                  const display = userDisplayName(f.remark || f.friendNickname, f.friendUserID, '好友');
                   const meta = metaMap[f.friendUserID] ?? {};
                   const active = selection?.type === 'friend' && selection.id === f.friendUserID;
                   return (
@@ -353,7 +354,7 @@ export function ContactsPage() {
                             {meta.starred && <Star sx={{ fontSize: 14, color: active ? 'inherit' : '#f5a623', opacity: active ? 0.9 : 1 }} />}
                           </Stack>
                         }
-                        secondary={<Typography variant="caption" component="span" color={active ? 'inherit' : 'text.secondary'} sx={{ opacity: active ? 0.85 : 1 }} noWrap>{meta.group ? `${meta.group} · ` : ''}{f.friendUserID}</Typography>}
+                        secondary={meta.group ? <Typography variant="caption" component="span" color={active ? 'inherit' : 'text.secondary'} sx={{ opacity: active ? 0.85 : 1 }} noWrap>{meta.group}</Typography> : undefined}
                       />
                       <Tooltip title={meta.starred ? '取消特别关注' : '特别关注'}>
                         <IconButton size="small" aria-label={meta.starred ? '取消特别关注' : '特别关注'} sx={{ color: active ? 'inherit' : undefined, p: 0.35 }} onClick={(e) => toggleStar(f, e)}>
@@ -376,9 +377,9 @@ export function ContactsPage() {
         <Divider sx={{ my: 0.5 }} />
         <ListItemButton data-testid="contacts-entry-self" selected={selection?.type === 'self'} onClick={() => select({ type: 'self' })} sx={itemSx(selection?.type === 'self')}>
           <ListItemAvatar sx={{ minWidth: 44 }}>
-            <Avatar src={me.faceURL} sx={{ width: 36, height: 36, ...(selection?.type === 'self' ? { bgcolor: 'primary.contrastText', color: 'primary.main' } : {}) }}>{me.nickname?.slice(0, 1) || <PersonOutlined fontSize="small" />}</Avatar>
+            <Avatar src={me.faceURL} sx={{ width: 36, height: 36, ...(selection?.type === 'self' ? { bgcolor: 'primary.contrastText', color: 'primary.main' } : {}) }}>{(safeNickname(me.nickname, me.userID) || '我').slice(0, 1)}</Avatar>
           </ListItemAvatar>
-          <ListItemText primary="我" secondary={me.nickname || me.userID} />
+          <ListItemText primary="我" secondary={safeNickname(me.nickname, me.userID) || undefined} />
           <ChevronRight sx={{ fontSize: 18, color: selection?.type === 'self' ? 'inherit' : 'text.disabled' }} />
         </ListItemButton>
       </List>
@@ -442,8 +443,8 @@ export function ContactsPage() {
             <List sx={{ p: 0 }}>
               {pendingRequests.map((r, idx) => (
                 <ListItem key={`${r.fromUserID}-${idx}`} sx={{ gap: 1 }}>
-                  <ListItemAvatar><Avatar>{r.fromUserID.slice(0, 1)}</Avatar></ListItemAvatar>
-                  <ListItemText primary={`${r.fromUserID} 请求添加你为好友`} secondary={r.reqMsg || '无附言'} />
+                  <ListItemAvatar><Avatar>用</Avatar></ListItemAvatar>
+                  <ListItemText primary="有用户请求添加你为好友" secondary={r.reqMsg || '无附言'} />
                   <Stack direction="row" spacing={1}>
                     <Button size="small" variant="contained" startIcon={<Check />} onClick={() => void respond(r.fromUserID, true)}>接受</Button>
                     <Button size="small" color="inherit" startIcon={<Close />} onClick={() => void respond(r.fromUserID, false)}>拒绝</Button>
@@ -461,19 +462,19 @@ export function ContactsPage() {
         <DialogTitle>添加朋友</DialogTitle>
         <DialogContent>
           <Stack direction="row" spacing={1} sx={{ mt: 1 }}>
-            <TextField fullWidth size="small" label="用户名或用户 ID" value={searchID} onChange={(e) => { setSearchID(e.target.value); setSearchError(''); setSearchOk(''); }} onKeyDown={(e) => { if (e.key === 'Enter' && searchID.trim()) void doSearch(); }} />
+            <TextField fullWidth size="small" label="用户名" value={searchID} onChange={(e) => { setSearchID(e.target.value); setSearchError(''); setSearchOk(''); }} onKeyDown={(e) => { if (e.key === 'Enter' && searchID.trim()) void doSearch(); }} />
             <Button variant="outlined" onClick={() => void doSearch()} disabled={busy || !searchID.trim()} startIcon={<Search />}>查询</Button>
           </Stack>
           {searchError && <Alert severity="error" sx={{ mt: 2 }}>{searchError}</Alert>}
           {searchOk && <Alert severity="success" sx={{ mt: 2 }}>{searchOk}</Alert>}
           {searchResult && (
             <Box sx={{ mt: 2, p: 2, border: '1px solid', borderColor: 'divider', borderRadius: 2, display: 'flex', gap: 1.5, alignItems: 'center' }}>
-              <Avatar src={searchResult.faceURL}>{searchResult.nickname.slice(0, 1)}</Avatar>
+              <Avatar src={searchResult.faceURL}>{userDisplayName(searchResult.nickname, searchResult.userID).slice(0, 1)}</Avatar>
               <Box>
-                <Typography sx={{ fontWeight: 600 }}>{searchResult.nickname}</Typography>
-                <Typography variant="caption" color="text.secondary">
-                  {searchResult.userName ? `@${searchResult.userName}` : '未设置用户名'}
-                </Typography>
+                <Typography sx={{ fontWeight: 600 }}>{userDisplayName(searchResult.nickname, searchResult.userID)}</Typography>
+                {searchResult.userName && (
+                  <Typography variant="caption" color="text.secondary">@{searchResult.userName}</Typography>
+                )}
               </Box>
             </Box>
           )}
@@ -492,7 +493,7 @@ export function ContactsPage() {
         </DialogTitle>
         <DialogContent dividers>
           <Stack spacing={2}>
-            <Typography variant="body2" color="text.secondary">勾选好友即可多选建群；也可以输入完整用户 ID 搜索并邀请非好友。</Typography>
+            <Typography variant="body2" color="text.secondary">勾选好友即可多选建群；也可以搜索并邀请非好友。</Typography>
             <MemberPicker
               friends={pickerFriends.data ?? []}
               loading={pickerFriends.isLoading}
@@ -500,8 +501,8 @@ export function ContactsPage() {
               selected={createSelected}
               onChange={setCreateSelected}
               selfID={me.userID}
-              inputLabel="搜索好友或输入用户 ID"
-              emptyHint="暂无好友，可输入用户 ID 搜索邀请"
+              inputLabel="搜索好友或输入用户名"
+              emptyHint="暂无好友，可输入用户名搜索邀请"
             />
             <TextField size="small" label="群名称（可选）" value={createName} onChange={(e) => setCreateName(e.target.value)}
               placeholder={autoGroupName ? `默认：${autoGroupName}` : '留空将自动使用成员昵称'}
@@ -531,11 +532,11 @@ function groupFriends(friends: Friend[], filter: string, metaMap: Record<string,
   const normal = filtered.filter((f) => !f.isPinned);
   const sections: ContactSection[] = pinned.length > 0 ? [{
     letter: '置顶',
-    items: [...pinned].sort((x, y) => collator.compare(x.remark || x.friendNickname || x.friendUserID, y.remark || y.friendNickname || y.friendUserID)),
+    items: [...pinned].sort((x, y) => collator.compare(userDisplayName(x.remark || x.friendNickname, x.friendUserID, '好友'), userDisplayName(y.remark || y.friendNickname, y.friendUserID, '好友'))),
   }] : [];
   const buckets = new Map<string, Friend[]>();
   for (const f of normal) {
-    const name = f.remark || f.friendNickname || f.friendUserID || '';
+    const name = userDisplayName(f.remark || f.friendNickname, f.friendUserID, '好友');
     const letter = initialOf(name);
     const list = buckets.get(letter) ?? [];
     list.push(f);
@@ -546,6 +547,6 @@ function groupFriends(friends: Friend[], filter: string, metaMap: Record<string,
     .sort(([a], [b]) => order.indexOf(a) - order.indexOf(b))
     .map(([letter, items]) => ({
       letter,
-      items: [...items].sort((x, y) => collator.compare(x.remark || x.friendNickname || x.friendUserID, y.remark || y.friendNickname || y.friendUserID)),
+      items: [...items].sort((x, y) => collator.compare(userDisplayName(x.remark || x.friendNickname, x.friendUserID, '好友'), userDisplayName(y.remark || y.friendNickname, y.friendUserID, '好友'))),
     })));
 }

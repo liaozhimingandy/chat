@@ -3,6 +3,8 @@ import {
   parseAtText, parseCallRecord, parseCard, parseFile, parseLocation, parseSticker,
 } from './messageContent';
 
+import { safeNickname } from './displayName';
+
 /**
  * 会话列表最后一条消息的预览文案。
  * content 是服务端/SDK 存的原样正文（文本不 base64，结构化消息是 JSON 字符串）。
@@ -41,7 +43,8 @@ export function conversationPreview(contentType?: number, content?: string, meID
     case ContentType.MERGER: return '[聊天记录]';
     case ContentType.CARD: {
       const card = parseCard(content ?? '');
-      return card?.nickname || card?.userID ? `[名片] ${card.nickname || card.userID}` : '[名片]';
+      const name = safeNickname(card?.nickname, card?.userID);
+      return `[名片] ${name || '用户'}`;
     }
     case ContentType.LOCATION: {
       const loc = parseLocation(content ?? '');

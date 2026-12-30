@@ -13,7 +13,7 @@ export function ProfilePage() {
   const user = useAuthStore((s) => s.user)!;
   const setUser = useAuthStore((s) => s.setUser);
   const connection = useRuntimeStore((s) => s.connection);
-  const [form, setForm] = useState({ nickname: user.nickname, faceURL: user.faceURL });
+  const [form, setForm] = useState({ nickname: user.nickname && user.nickname !== user.userID ? user.nickname : '', faceURL: user.faceURL });
   const [msg, setMsg] = useState(''); const [error, setError] = useState(''); const [busy, setBusy] = useState(false);
   const [uploading, setUploading] = useState(0);
   const fileRef = useRef<HTMLInputElement>(null);
@@ -125,7 +125,6 @@ export function ProfilePage() {
             <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mt: 2 }}>支持 JPG / PNG / GIF / WebP</Typography>
           </Box>
           <Stack spacing={2} sx={{ flexGrow: 1 }}>
-            <TextField label="用户 ID" value={user.userID} disabled />
             <TextField label="昵称" value={form.nickname} onChange={(e) => setForm({ ...form, nickname: e.target.value })} />
             <TextField label="头像 URL" value={form.faceURL} onChange={(e) => setForm({ ...form, faceURL: e.target.value })} helperText="也可以直接粘贴图片 URL" />
             {msg && <Alert severity="success">{msg}</Alert>}{error && <Alert severity="error">{error}</Alert>}

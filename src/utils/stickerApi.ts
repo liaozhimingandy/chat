@@ -1,6 +1,6 @@
 import axios from 'axios';
 import { loadEndpoints } from '../services/aim-client/endpoints';
-import { loadStoredSession } from './authSession';
+import { ensureFreshAccessTokenForRequest } from '../services/auth/tokenRefresh';
 
 /**
  * 表情素材解析（`/sticker/asset_url`）。
@@ -28,7 +28,7 @@ export function resolveStickerURL(assetID: string, thumbnail = false): Promise<s
   const existing = inflight.get(key);
   if (existing) return existing;
   const task = (async () => {
-    const token = loadStoredSession()?.token || '';
+    const token = (await ensureFreshAccessTokenForRequest()) || '';
     if (!token) return null;
     try {
       const resp = await client().post<AssetURLResponse>(

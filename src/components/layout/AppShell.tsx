@@ -120,7 +120,7 @@ export function AppShell() {
         const video = Number(item.callType) === 2;
         showSystemNotification({
           title: video ? '视频来电' : '语音来电',
-          body: `${item.callerID} 正在呼叫你`,
+          body: '有用户正在呼叫你',
           tag: `call-${item.callID}`,
           silent: ringEnabled,
           onClick: () => navigate('/app/conversations'),
@@ -213,7 +213,7 @@ export function AppShell() {
         ? (conversationPreview(message.contentType, decodeMessageText(message.content), user.userID) || '你收到一条新消息')
         : '你收到一条新消息';
       const title = prefs.notifyPreview
-        ? (conv?.displayName || message.senderNickname || message.sendID)
+        ? (conv?.displayName || message.senderNickname || APP_NAME)
         : APP_NAME;
       // 页面隐藏/失焦或其它会话收到消息时，通过浏览器系统通知提醒；点击通知聚焦窗口并跳转到该会话
       showSystemNotification({

@@ -11,6 +11,7 @@ import { conversationPeer } from '../../utils/conversation';
 import { newUUIDv7, normalizeSeq } from '../../utils/message-order';
 import { broadcastLogout, loadStoredSession, removeStoredSession, saveStoredSession } from '../../utils/authSession';
 import { buildGatewayURL, gatewaySubprotocols } from './gateway-url';
+import { groupDisplayName, safeNickname, userDisplayName } from '../../utils/displayName';
 
 interface ApiResponse<T> {
   errCode: number;
@@ -191,7 +192,7 @@ export class AIMClient {
     );
     if (resp.data.errCode !== 0 || !resp.data.data?.token) throw new AIMError(resp.data.errMsg || '登录失败', resp.data.errCode);
     this.token = resp.data.data.token;
-    this.currentUser = resp.data.data.user;
+    this.currentUser = { ...resp.data.data.user, nickname: safeNickname(resp.data.data.user?.nickname, resp.data.data.user?.userID) };
     saveStoredSession(this.token, this.currentUser);
     await this.connect();
     return this.currentUser;
@@ -203,7 +204,7 @@ export class AIMClient {
     );
     if (resp.data.errCode !== 0 || !resp.data.data?.token) throw new AIMError(resp.data.errMsg || '注册失败', resp.data.errCode);
     this.token = resp.data.data.token;
-    this.currentUser = resp.data.data.user;
+    this.currentUser = { ...resp.data.data.user, nickname: safeNickname(resp.data.data.user?.nickname, resp.data.data.user?.userID) };
     saveStoredSession(this.token, this.currentUser);
     await this.connect();
     return this.currentUser;
@@ -222,7 +223,7 @@ export class AIMClient {
       ? claims.UserID
       : typeof claims?.userID === 'string' ? claims.userID : '';
     const userID = userIDHint.trim() || claimUserID;
-    if (!userID) throw new AIMError('无法从 Token 解析用户 ID，请手动填写用户 ID', 1001);
+    if (!userID) throw new AIMError('无法从 Token 解析账号信息，请手动填写账号标识', 1001);
 
     const claimPlatformID = Number(claims?.PlatformID ?? claims?.platformID ?? 0);
     if (claimPlatformID === 10) {
@@ -232,11 +233,12 @@ export class AIMClient {
     const previousToken = this.token;
     const previousUser = this.currentUser;
     this.token = token;
-    this.currentUser = { userID, nickname: userID, faceURL: '' };
+    this.currentUser = { userID, nickname: '', faceURL: '' };
     try {
       const users = await this.getUsersInfo([userID]);
-      if (!users.length) throw new AIMError(`用户 ${userID} 不存在，请先注册`, 1002);
-      this.currentUser = users[0];
+      if (!users.length) throw new AIMError('用户不存在，请先注册', 1002);
+      const me = users[0];
+      this.currentUser = { ...me, nickname: safeNickname(me.nickname, me.userID) };
     } catch (error) {
       this.token = previousToken;
       this.currentUser = previousUser;
@@ -344,16 +346,18 @@ export class AIMClient {
     const userMap = new Map(users.map((u) => [u.userID, u]));
     const groupMap = new Map(groups.map((g) => [g.groupID, g]));
     return list.map((c) => {
-      let displayName = c.msgInfo?.senderName || c.conversationID;
+      const rawSender = safeNickname(c.msgInfo?.senderName, c.msgInfo?.sendID);
+      let displayName = rawSender || '会话';
       let faceURL = '';
       if (c.conversationID.startsWith('si_')) {
         const other = conversationPeer(c.conversationID, this.currentUser!.userID);
         const u = userMap.get(other);
-        displayName = u?.nickname || (c.msgInfo?.sendID === other ? c.msgInfo?.senderName : '') || other;
+        displayName = userDisplayName(safeNickname(u?.nickname, other) || rawSender, other, '用户');
         faceURL = u?.faceURL || '';
       } else if (c.conversationID.startsWith('sg_')) {
-        const g = groupMap.get(c.conversationID.slice(3));
-        displayName = g?.groupName || c.conversationID;
+        const gid = c.conversationID.slice(3);
+        const g = groupMap.get(gid);
+        displayName = groupDisplayName(safeNickname(g?.groupName, gid), gid, '群聊');
         faceURL = g?.faceURL || '';
       }
       return { ...c, displayName, faceURL };

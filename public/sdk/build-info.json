@@ -1,12 +1,11 @@
 {
   "project": "aim-core-sdk",
-  "version": "v27.1.0-beta-id1.1",
-  "git_commit": "a0f2242",
-  "branch": "feat/ephemeral-lifecycle",
-  "go_version": "go1.27",
-  "build_time": "2026-12-27T03:55:00Z",
+  "version": "v27.1.2-beta",
+  "git_commit": "a837fdf5de64f21bcd2ba5816b884f24e9db5a9a",
+  "branch": "feat/official-account",
+  "go_version": "go1.27.5",
+  "build_time": "2026-12-30T23:49:56Z",
   "platform": "js",
   "architecture": "wasm",
-  "git_dirty": true,
-  "note": "wasm rebuilt locally for AIM ID Standard 1.1: 单聊会话ID si_<a>$<b>、群ID g_ 前缀（会话 sg_g_*）"
+  "workflow_run_id": "local"
 }

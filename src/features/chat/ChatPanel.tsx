@@ -34,6 +34,7 @@ import { getDraft, setDraft } from '../../utils/drafts';
 import { copyText } from '../../utils/clipboard';
 import { conversationPreview } from '../../utils/messagePreview';
 import { AIM_TEAM_DESCRIPTION, AIM_TEAM_DISPLAY_NAME, isAimTeam } from '../../utils/aimTeam';
+import { groupDisplayName, safeNickname, userDisplayName } from '../../utils/displayName';
 
 // 不清空运行期草稿，避免切换会话后丢失；仅退出登录时由 AppShell 清理
 
@@ -146,11 +147,15 @@ export function ChatPanel({ conversationID, peer, conversation, groupName, onBac
 
   const officialAccount = !isGroup && isAimTeam(otherID);
   const displayName = officialAccount ? AIM_TEAM_DISPLAY_NAME
-    : isGroup ? (groupName || conversation?.displayName || groupID) : (conversation?.displayName || otherID || '新会话');
+    : isGroup ? groupDisplayName(groupName || conversation?.displayName, groupID, '群聊')
+      : userDisplayName(conversation?.displayName, otherID, '用户');
   const faceURL = conversation?.faceURL;
   const typingLabel = typingUsers.length > 0
     ? (isGroup
-      ? `${typingUsers.map((uid) => groupMembers.find((m) => m.userID === uid)?.nickname || uid).join('、')} 正在输入…`
+      ? `${typingUsers.map((uid) => {
+        const m = groupMembers.find((item) => item.userID === uid);
+        return m ? userDisplayName(m.nickname, m.userID, '群成员') : '群成员';
+      }).join('、')} 正在输入…`
       : '对方正在输入…')
     : '';
   const openForward = (list: MessageData[]) => {
@@ -519,7 +524,12 @@ export function ChatPanel({ conversationID, peer, conversation, groupName, onBac
     const q = mention.query.toLowerCase();
     const members = [...groupMembers].sort((a, b) => (b.roleLevel ?? 0) - (a.roleLevel ?? 0));
     const list = members
-      .map((m) => ({ userID: m.userID, name: m.nickname || m.userID, sub: m.roleLevel === 100 ? '群主' : m.roleLevel === 60 ? '管理员' : m.userID, role: m.roleLevel }))
+      .map((m) => ({
+        userID: m.userID,
+        name: userDisplayName(m.nickname, m.userID, '群成员'),
+        sub: m.roleLevel === 100 ? '群主' : m.roleLevel === 60 ? '管理员' : undefined,
+        role: m.roleLevel,
+      }))
       .filter((m) => !q || m.name.toLowerCase().includes(q) || m.userID.toLowerCase().includes(q));
     if (canMentionAll && (!q || '所有人'.includes(q))) list.unshift({ userID: 'AtAllTag', name: '所有人', sub: '提醒群内全部成员', role: 200 });
     return list.slice(0, 30);
@@ -550,7 +560,7 @@ export function ChatPanel({ conversationID, peer, conversation, groupName, onBac
     if (!isGroup || !value.includes('@')) return [];
     const ids = new Set<string>();
     for (const m of groupMembers) {
-      const name = m.nickname || m.userID;
+      const name = userDisplayName(m.nickname, m.userID, '群成员');
       if (value.includes(`@${name}`)) ids.add(m.userID);
     }
     if (canMentionAll && value.includes('@所有人')) ids.add('AtAllTag');
@@ -559,7 +569,7 @@ export function ChatPanel({ conversationID, peer, conversation, groupName, onBac
 
   const send = async (contentType = 101, content?: string, reuseClientMsgID?: string) => {
     if (!isGroup && !otherID) {
-      setError(`无法从会话 ID ${conversationID} 解析出对端用户：当前登录账号（${me.userID}）不是该会话的一方，或链接里的会话 ID 不正确。请从会话列表打开，或带上 peer 参数。`);
+      setError('无法确定当前会话的对方账号，请从会话列表重新打开该聊天。');
       return;
     }
     const payloadText = content ?? textRef.current;
@@ -579,7 +589,7 @@ export function ChatPanel({ conversationID, peer, conversation, groupName, onBac
           quoteMessage: {
             clientMsgID: currentReply.clientMsgID,
             sendID: currentReply.sendID,
-            senderNickname: currentReply.senderNickname || currentReply.sendID,
+            senderNickname: safeNickname(currentReply.senderNickname, currentReply.sendID),
             contentType: currentReply.contentType,
             content: decodeMessageTextSafe(currentReply.content),
             textElem: { content: safeText(currentReply) },
@@ -589,7 +599,7 @@ export function ChatPanel({ conversationID, peer, conversation, groupName, onBac
       : bytesToBase64(encodeMessageText(outgoingPayload));
     const temp: MessageData = {
       clientMsgID, sendID: me.userID, recvID: isGroup ? undefined : otherID, groupID: isGroup ? groupID : undefined,
-      senderNickname: me.nickname, senderFaceURL: me.faceURL, sessionType: isGroup ? 3 : 1,
+      senderNickname: safeNickname(me.nickname, me.userID), senderFaceURL: me.faceURL, sessionType: isGroup ? 3 : 1,
       contentType: outgoingType,
       content: tempContent, sendTime: Date.now(), status: 'sending',
     };
@@ -912,10 +922,21 @@ export function ChatPanel({ conversationID, peer, conversation, groupName, onBac
       const typeMap: Record<string, number[]> = {
         image: [ContentType.PICTURE], video: [ContentType.VIDEO], file: [ContentType.FILE], voice: [ContentType.VOICE], text: [101, 106, 114],
       };
+      const rawSender = searchSender.trim();
+      let senderUserIDList: string[] | undefined;
+      if (rawSender) {
+        if (rawSender === '我') senderUserIDList = [me.userID];
+        else {
+          const matched = groupMembers.find((m) => userDisplayName(m.nickname, m.userID, '群成员') === rawSender || safeNickname(m.nickname, m.userID) === rawSender);
+          if (matched) senderUserIDList = [matched.userID];
+          else if (safeNickname(me.nickname, me.userID) === rawSender) senderUserIDList = [me.userID];
+          else senderUserIDList = [rawSender];
+        }
+      }
       const params: Parameters<typeof aimClient.searchMessages>[0] = {
         conversationID,
         keywordList: searchKeyword.trim() ? [searchKeyword.trim()] : [],
-        senderUserIDList: searchSender.trim() ? [searchSender.trim()] : undefined,
+        senderUserIDList,
         messageTypeList: typeMap[searchType],
         count: 80,
       };
@@ -1087,7 +1108,7 @@ export function ChatPanel({ conversationID, peer, conversation, groupName, onBac
         <Box sx={{ minWidth: 0, flexGrow: 1 }}>
           <Typography style={{ fontWeight: 650 }} noWrap>{displayName}</Typography>
           <Typography data-testid="typing-indicator" variant="caption" color={typingLabel ? 'primary' : 'text.secondary'} sx={{ fontWeight: typingLabel ? 600 : 400 }} noWrap>
-            {typingLabel || (officialAccount ? AIM_TEAM_DESCRIPTION : isGroup ? `群聊 · ${groupID}` : `用户 ${otherID}`)}
+            {typingLabel || (officialAccount ? AIM_TEAM_DESCRIPTION : isGroup ? '群聊' : '单聊')}
           </Typography>
         </Box>
         <Tooltip title="搜索聊天记录"><IconButton aria-label="搜索聊天记录" size="small" onClick={() => { setSearchOpen(true); setSearchError(''); }}><SearchOutlined fontSize="small" /></IconButton></Tooltip>
@@ -1192,7 +1213,7 @@ export function ChatPanel({ conversationID, peer, conversation, groupName, onBac
         {replyTarget && (
           <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, mb: 0.75, px: 1.25, py: 0.75, borderLeft: '3px solid', borderColor: 'primary.main', bgcolor: 'action.hover', borderRadius: 1.5 }}>
             <Box sx={{ flexGrow: 1, minWidth: 0 }}>
-              <Typography variant="caption" color="primary" style={{ fontWeight: 600 }}>回复 {replyTarget.senderNickname || replyTarget.sendID}</Typography>
+              <Typography variant="caption" color="primary" style={{ fontWeight: 600 }}>回复 {userDisplayName(replyTarget.senderNickname, replyTarget.sendID, '成员')}</Typography>
               <Typography variant="caption" color="text.secondary" noWrap sx={{ display: 'block' }}>{replyPreview}</Typography>
             </Box>
             <IconButton size="small" onClick={() => setReplyTarget(null)}><Close fontSize="small" /></IconButton>
@@ -1366,7 +1387,7 @@ export function ChatPanel({ conversationID, peer, conversation, groupName, onBac
             </FormControl>
           </Box>
           <Box sx={{ display: 'grid', gap: 1, gridTemplateColumns: { xs: '1fr', sm: '1fr 1fr' }, mt: 1 }}>
-            <TextField size="small" label="发送者用户 ID" value={searchSender} onChange={(e) => setSearchSender(e.target.value)} />
+            <TextField size="small" label="发送者昵称" placeholder="例如成员昵称" value={searchSender} onChange={(e) => setSearchSender(e.target.value)} />
             <TextField size="small" label="起始日期" type="date" value={searchFrom} onChange={(e) => setSearchFrom(e.target.value)} slotProps={{ inputLabel: { shrink: true } }} />
           </Box>
           <Button variant="contained" sx={{ mt: 1.5 }} onClick={() => void runSearch()} disabled={searchBusy} startIcon={searchBusy ? <CircularProgress size={14} /> : <SearchOutlined />}>搜索</Button>
@@ -1376,7 +1397,7 @@ export function ChatPanel({ conversationID, peer, conversation, groupName, onBac
               <Box key={hit.message.clientMsgID} role="button" tabIndex={0} onClick={() => locateHit(hit)} onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); locateHit(hit); } }} sx={{ p: 1, borderRadius: 1.5, cursor: 'pointer', '&:hover': { bgcolor: 'action.hover' }, display: 'flex', gap: 1, alignItems: 'center' }}>
                 <Box sx={{ minWidth: 0, flexGrow: 1 }}>
                   <Typography variant="body2" noWrap>{highlightKeyword(describeHit(hit.message), searchKeyword)}</Typography>
-                  <Typography variant="caption" color="text.secondary">{hit.message.senderNickname || hit.message.sendID} · {new Date(hit.message.sendTime).toLocaleString()}</Typography>
+                  <Typography variant="caption" color="text.secondary">{userDisplayName(hit.message.senderNickname, hit.message.sendID, '成员')} · {new Date(hit.message.sendTime).toLocaleString()}</Typography>
                 </Box>
               </Box>
             ))}
@@ -1391,7 +1412,7 @@ export function ChatPanel({ conversationID, peer, conversation, groupName, onBac
         <DialogContent dividers>
           {detail && (
             <Box sx={{ display: 'grid', gridTemplateColumns: '88px minmax(0, 1fr)', rowGap: 1.25, columnGap: 1.5 }}>
-              <DetailRow label="发送者" value={detail.sendID === me.userID ? `我（${me.nickname || me.userID}）` : (detail.senderNickname || detail.sendID)} />
+              <DetailRow label="发送者" value={detail.sendID === me.userID ? (safeNickname(me.nickname, me.userID) ? `我（${safeNickname(me.nickname, me.userID)}）` : '我') : userDisplayName(detail.senderNickname, detail.sendID, '成员')} />
               <DetailRow label="发送时间" value={detail.sendTime ? new Date(detail.sendTime).toLocaleString('zh-CN', { hour12: false }) : '未知'} />
               <DetailRow label="消息类型" value={messageTypeLabel(detail)} />
               <DetailRow label="会话类型" value={detail.groupID ? '群聊' : '单聊'} />
@@ -1470,7 +1491,16 @@ function decodeMessageTextBase64(content: string): string {
 }
 
 function safeText(message: MessageData): string {
-  if ([ContentType.TEXT, ContentType.AT_TEXT, ContentType.QUOTE, ContentType.COMMON, ContentType.MARKDOWN_TEXT, ContentType.ADVANCED_TEXT].includes(message.contentType as never)) {
+  if (message.contentType === ContentType.QUOTE) {
+    const quote = parseJsonObject(decodeTextContent(message.content));
+    const elem = (quote?.quoteElem && typeof quote.quoteElem === 'object' ? quote.quoteElem : quote) as Record<string, unknown> | undefined;
+    return typeof elem?.text === 'string' ? elem.text : '';
+  }
+  if (message.contentType === ContentType.AT_TEXT) {
+    const at = parseAtText(message.content);
+    if (at) return at.text;
+  }
+  if ([ContentType.TEXT, ContentType.COMMON, ContentType.MARKDOWN_TEXT, ContentType.ADVANCED_TEXT].includes(message.contentType as never)) {
     return decodeTextContent(message.content);
   }
   return conversationPreview(message.contentType, decodeMessageTextSafe(message.content)) || '';

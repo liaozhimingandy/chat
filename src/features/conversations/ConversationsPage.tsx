@@ -20,6 +20,7 @@ import { CallType } from '../../services/rtc/client';
 import { rtcEvents } from '../../services/rtc/events';
 import { directConversationID, groupConversationID, conversationPeer } from '../../utils/conversation';
 import { conversationPreview } from '../../utils/messagePreview';
+import { groupDisplayName, safeNickname, userDisplayName } from '../../utils/displayName';
 import { shortTime } from '../../utils/format';
 import { AIM_TEAM_DISPLAY_NAME, isAimTeam } from '../../utils/aimTeam';
 import { getDraft, subscribeDrafts } from '../../utils/drafts';
@@ -153,6 +154,9 @@ export function ConversationsPage() {
     }
   };
 
+  const convTitle = (c: Conversation) => c.conversationID.startsWith('sg_')
+    ? groupDisplayName(c.displayName, c.conversationID.slice(3), '群聊')
+    : userDisplayName(c.displayName, conversationPeer(c.conversationID, me.userID), '用户');
   const list = useMemo(() => sortConversations((conversations.data ?? []).filter((c) => !filter || (c.displayName || '').toLowerCase().includes(filter.toLowerCase()))), [conversations.data, filter]);
   const active = (conversations.data ?? []).find((c) => c.conversationID === activeID);
   const showChat = Boolean(activeID);
@@ -177,7 +181,7 @@ export function ConversationsPage() {
 
   const startChat = () => {
     const id = newPeer.trim();
-    if (!/^[a-zA-Z0-9_.-]{2,64}$/.test(id)) { setNewError('请输入合法用户 ID'); return; }
+    if (!/^[a-zA-Z0-9_.-]{2,64}$/.test(id)) { setNewError('请输入合法的对方账号'); return; }
     // 允许给自己发消息（类似微信文件传输助手），会话 ID 为 si_<me>$<me>（AIM ID Standard 1.1）。
     const cid = directConversationID(me.userID, id);
     setNewOpen(false); setNewPeer(''); setNewError(''); open(cid, id);
@@ -269,7 +273,7 @@ export function ConversationsPage() {
             <Typography variant="caption" color="text.secondary">陌生人消息请求（{pendingRequests.length}）</Typography>
             {pendingRequests.map((r) => (
               <Stack key={r.fromUserID} spacing={0.5} sx={{ py: 0.75 }}>
-                <Typography variant="body2" noWrap>{r.fromUserID} 请求与你聊天</Typography>
+                <Typography variant="body2" noWrap>有用户请求与你聊天</Typography>
                 {r.reqMsg && <Typography variant="caption" color="text.secondary" noWrap>{r.reqMsg}</Typography>}
                 <Stack direction="row" spacing={0.75}>
                   <Button size="small" variant="contained" onClick={() => respondRequest(r.fromUserID, 1)}>接受</Button>
@@ -288,7 +292,8 @@ export function ConversationsPage() {
               const basePreview = conversationPreview(c.msgInfo?.contentType, c.msgInfo?.content, me.userID) || (c.msgInfo ? '[消息]' : '暂无消息');
               const rawPreview = c.msgInfo?.failed ? `[未送达] ${basePreview}` : basePreview;
               const inGroup = c.conversationID.startsWith('sg_');
-              const preview = inGroup && c.msgInfo?.senderName && c.msgInfo?.sendID !== me.userID ? `${c.msgInfo.senderName}: ${rawPreview}` : rawPreview;
+              const senderName = safeNickname(c.msgInfo?.senderName, c.msgInfo?.sendID);
+              const preview = inGroup && senderName && c.msgInfo?.sendID !== me.userID ? `${senderName}: ${rawPreview}` : rawPreview;
               const draft = getDraft(c.conversationID) || c.draftText || '';
               const muted = c.recvMsgOpt === 2;
               const isActive = activeID === c.conversationID;
@@ -329,7 +334,7 @@ export function ConversationsPage() {
                   }}>
                   <ListItemAvatar>
                     <Badge badgeContent={c.unreadCount || 0} color={muted ? 'default' : 'error'} max={99}>
-                      <Avatar src={isAimTeam(conversationPeer(c.conversationID, me.userID)) ? undefined : c.faceURL} sx={{ width: 42, height: 42, ...(isActive ? { bgcolor: 'primary.contrastText', color: 'primary.main' } : {}) }}>{isAimTeam(conversationPeer(c.conversationID, me.userID)) ? <VerifiedOutlined sx={{ fontSize: 22 }} /> : (c.displayName || '?').slice(0, 1)}</Avatar>
+                      <Avatar src={isAimTeam(conversationPeer(c.conversationID, me.userID)) ? undefined : c.faceURL} sx={{ width: 42, height: 42, ...(isActive ? { bgcolor: 'primary.contrastText', color: 'primary.main' } : {}) }}>{isAimTeam(conversationPeer(c.conversationID, me.userID)) ? <VerifiedOutlined sx={{ fontSize: 22 }} /> : (convTitle(c) || '?').slice(0, 1)}</Avatar>
                     </Badge>
                   </ListItemAvatar>
                   <ListItemText
@@ -337,7 +342,7 @@ export function ConversationsPage() {
                       <Box sx={{ display: 'flex', gap: 0.75, alignItems: 'center' }}>
                         {c.isPinned && <PushPinOutlined sx={{ fontSize: 14, color: isActive ? 'inherit' : 'text.disabled', opacity: isActive ? 0.85 : 1, transform: 'rotate(35deg)' }} />}
                         {isAimTeam(conversationPeer(c.conversationID, me.userID)) && <VerifiedOutlined sx={{ fontSize: 15, color: isActive ? 'inherit' : 'primary.main', flexShrink: 0 }} />}
-                        <Typography variant="body2" style={{ fontWeight: 650 }} noWrap sx={{ flexGrow: 1, minWidth: 0 }}>{isAimTeam(conversationPeer(c.conversationID, me.userID)) ? AIM_TEAM_DISPLAY_NAME : (c.displayName || c.conversationID)}</Typography>
+                        <Typography variant="body2" style={{ fontWeight: 650 }} noWrap sx={{ flexGrow: 1, minWidth: 0 }}>{isAimTeam(conversationPeer(c.conversationID, me.userID)) ? AIM_TEAM_DISPLAY_NAME : convTitle(c)}</Typography>
                         <Typography variant="caption" color={isActive ? 'inherit' : 'text.secondary'} sx={{ flexShrink: 0, opacity: isActive ? 0.82 : 1 }}>{shortTime(c.msgInfo?.latestMsgRecvTime)}</Typography>
                       </Box>
                     }
@@ -425,17 +430,17 @@ export function ConversationsPage() {
       </Menu>
       <Dialog open={Boolean(confirmClear)} onClose={() => setConfirmClear(null)} maxWidth="xs" fullWidth>
         <DialogTitle>清空本地聊天记录？</DialogTitle>
-        <DialogContent><Typography variant="body2">将清空与「{confirmClear?.displayName || confirmClear?.conversationID}」在本机的聊天记录，不会删除好友或群组关系，也不会撤回已发送消息。此操作不可恢复。</Typography></DialogContent>
+        <DialogContent><Typography variant="body2">将清空与「{confirmClear ? convTitle(confirmClear) : '该会话'}」在本机的聊天记录，不会删除好友或群组关系，也不会撤回已发送消息。此操作不可恢复。</Typography></DialogContent>
         <DialogActions><Button onClick={() => setConfirmClear(null)}>取消</Button><Button color="error" variant="contained" onClick={() => confirmClear && void clearMessages(confirmClear)}>确认清空</Button></DialogActions>
       </Dialog>
       <Dialog open={Boolean(confirmDelete)} onClose={() => setConfirmDelete(null)} maxWidth="xs" fullWidth>
         <DialogTitle>删除会话？</DialogTitle>
-        <DialogContent><Typography variant="body2">将把与「{confirmDelete?.displayName || confirmDelete?.conversationID}」的会话从列表隐藏，不会删除好友或群组关系；收到新消息后会话会重新出现。</Typography></DialogContent>
+        <DialogContent><Typography variant="body2">将把与「{confirmDelete ? convTitle(confirmDelete) : '该会话'}」的会话从列表隐藏，不会删除好友或群组关系；收到新消息后会话会重新出现。</Typography></DialogContent>
         <DialogActions><Button onClick={() => setConfirmDelete(null)}>取消</Button><Button color="error" variant="contained" onClick={() => confirmDelete && void deleteConversation(confirmDelete)}>确认删除</Button></DialogActions>
       </Dialog>
       <Dialog open={newOpen} onClose={() => setNewOpen(false)} fullWidth maxWidth="xs">
         <DialogTitle>发起新会话</DialogTitle>
-        <DialogContent><TextField autoFocus fullWidth label="对方用户 ID" value={newPeer} onChange={(e) => setNewPeer(e.target.value)} sx={{ mt: 1 }} error={Boolean(newError)} helperText={newError || '输入已注册 AIM 用户 ID'} /></DialogContent>
+        <DialogContent><TextField autoFocus fullWidth label="对方账号" value={newPeer} onChange={(e) => setNewPeer(e.target.value)} sx={{ mt: 1 }} error={Boolean(newError)} helperText={newError || '输入已注册 AIM 账号标识'} /></DialogContent>
         <DialogActions><Button onClick={() => setNewOpen(false)}>取消</Button><Button variant="contained" onClick={startChat}>开始聊天</Button></DialogActions>
       </Dialog>
     </Box>
@@ -474,7 +479,12 @@ function ConversationDetail({ conversation, onPatch, onMarkRead, onClear, onDele
   const user: AIMUser | undefined = userQuery.data?.[0];
   const group: GroupInfo | undefined = groupQuery.data?.[0];
   const members = membersQuery.data ?? [];
-  const name = isGroup ? (group?.groupName || conversation.displayName || groupID) : (conversation.displayName || user?.nickname || otherID);
+  const name = isGroup
+    ? groupDisplayName(group?.groupName || conversation.displayName, groupID, '群聊')
+    : userDisplayName(conversation.displayName || user?.nickname, otherID, '用户');
+  const userNickname = safeNickname(user?.nickname, otherID);
+  const groupOwner = group?.ownerUserID ? members.find((m) => m.userID === group.ownerUserID) : undefined;
+  const groupOwnerName = groupOwner ? userDisplayName(groupOwner.nickname, groupOwner.userID, '群主') : '';
   const avatar = isGroup ? group?.faceURL : (user?.faceURL || conversation.faceURL);
   const callBusy = Boolean(callApi.call);
 
@@ -487,9 +497,8 @@ function ConversationDetail({ conversation, onPatch, onMarkRead, onClear, onDele
       <Stack spacing={1} sx={{ alignItems: 'center',  mb: 2 }} >
         <Avatar src={avatar} sx={{ width: 64, height: 64, fontSize: 24 }}>{name.slice(0, 1)}</Avatar>
         <Typography style={{ fontWeight: 650 }}>{name}</Typography>
-        <Typography variant="caption" color="text.secondary">{isGroup ? `群号 ${groupID}` : `用户 ID ${otherID}`}</Typography>
-        {!isGroup && user && <Typography variant="caption" color="text.secondary">昵称：{user.nickname || '(未设置)'}</Typography>}
-        {isGroup && group && <Typography variant="caption" color="text.secondary">{group.memberCount || members.length} 名成员 · 群主 {group.ownerUserID}</Typography>}
+        {!isGroup && userNickname && <Typography variant="caption" color="text.secondary">昵称：{userNickname}</Typography>}
+        {isGroup && group && <Typography variant="caption" color="text.secondary">{group.memberCount || members.length} 名成员{groupOwnerName ? ` · 群主 ${groupOwnerName}` : ''}</Typography>}
       </Stack>
       {!isGroup && (
         <Stack direction="row" spacing={1} sx={{ mb: 2 }}>
@@ -504,14 +513,17 @@ function ConversationDetail({ conversation, onPatch, onMarkRead, onClear, onDele
           <Typography variant="body2" color={group?.notification ? 'text.primary' : 'text.secondary'} sx={{ whiteSpace: 'pre-wrap', p: 1.25, borderRadius: 1.5, bgcolor: 'action.hover', minHeight: 44 }}>{group?.notification || '暂无群公告'}</Typography>
           <Typography variant="subtitle2" sx={{ mt: 1.5, mb: 0.75 }}>群成员（{members.length}）</Typography>
           <Box sx={{ maxHeight: 220, overflowY: 'auto', border: '1px solid', borderColor: 'divider', borderRadius: 1.5 }}>
-            {[...members].sort((a, b) => (b.roleLevel ?? 0) - (a.roleLevel ?? 0)).map((m) => (
+            {[...members].sort((a, b) => (b.roleLevel ?? 0) - (a.roleLevel ?? 0)).map((m) => {
+              const memberName = userDisplayName(m.nickname, m.userID, '群成员');
+              return (
               <Stack key={m.userID} direction="row" spacing={1} sx={{ alignItems: 'center',  px: 1, py: 0.75 }} >
-                <Avatar sx={{ width: 28, height: 28, fontSize: 12 }}>{String(m.nickname || m.userID).slice(0, 1)}</Avatar>
-                <Typography variant="body2" noWrap sx={{ flexGrow: 1 }}>{m.nickname || m.userID}{m.userID === me.userID ? '（我）' : ''}</Typography>
+                <Avatar sx={{ width: 28, height: 28, fontSize: 12 }}>{memberName.slice(0, 1)}</Avatar>
+                <Typography variant="body2" noWrap sx={{ flexGrow: 1 }}>{m.userID === me.userID ? '我' : memberName}</Typography>
                 {m.roleLevel === 100 && <Chip size="small" label="群主" color="primary" variant="outlined" />}
                 {m.roleLevel === 60 && <Chip size="small" label="管理员" variant="outlined" />}
               </Stack>
-            ))}
+              );
+            })}
             {members.length === 0 && <Typography variant="caption" color="text.secondary" sx={{ display: 'block', p: 1.5 }}>{membersQuery.isLoading ? '加载中…' : '暂无成员信息'}</Typography>}
           </Box>
         </Box>

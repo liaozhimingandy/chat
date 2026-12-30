@@ -15,6 +15,7 @@ import { useCall } from '../calls/CallProvider';
 import { CallType } from '../../services/rtc/client';
 import { loadFriendMeta, saveFriendMeta, type FriendMeta } from '../../utils/friendMeta';
 import { MemberPicker, type PickerUser } from '../groups/MemberPicker';
+import { groupDisplayName, safeNickname, userDisplayName } from '../../utils/displayName';
 import type { Friend, GroupMember } from '../../types/aim';
 
 export type ContactSelection =
@@ -63,10 +64,10 @@ function SelfDetail({ compact, onBack, onOpenProfile }: { compact?: boolean; onB
       <Box sx={{ flexGrow: 1, overflowY: 'auto' }}>
         <Box sx={{ p: { xs: 2, md: 2.5 }, maxWidth: 860 }}>
         <Stack direction="row" spacing={2} sx={{ alignItems: 'center' }}>
-          <Avatar src={me.faceURL} sx={{ width: 72, height: 72, fontSize: 26 }}>{me.nickname?.slice(0, 1)}</Avatar>
+          <Avatar src={me.faceURL} sx={{ width: 72, height: 72, fontSize: 26 }}>{userDisplayName(me.nickname, me.userID).slice(0, 1)}</Avatar>
           <Box sx={{ minWidth: 0 }}>
-            <Typography variant="h6" noWrap>{me.nickname || me.userID}</Typography>
-            <Typography variant="caption" color="text.secondary" sx={{ display: 'block' }}>用户 ID：{me.userID}</Typography>
+            <Typography variant="h6" noWrap>{userDisplayName(me.nickname, me.userID)}</Typography>
+            {me.userName && <Typography variant="caption" color="text.secondary" sx={{ display: 'block' }}>@{me.userName}</Typography>}
           </Box>
         </Stack>
         <Divider sx={{ my: 2.5 }} />
@@ -122,7 +123,8 @@ function FriendDetail({ friendUserID, compact, onBack, onOpenChat, onDeleted }: 
     return () => { off(); };
   }, [qc]);
 
-  const display = friend?.remark || friend?.friendNickname || friendUserID;
+  const display = userDisplayName(friend?.remark || friend?.friendNickname, friendUserID, '好友');
+  const originalNickname = safeNickname(friend?.friendNickname, friendUserID);
   const updateMeta = (patch: FriendMeta) => setMetaMap(saveFriendMeta(me.userID, friendUserID, patch));
 
   const run = async (fn: () => Promise<void>, done: string) => {
@@ -185,8 +187,7 @@ function FriendDetail({ friendUserID, compact, onBack, onOpenChat, onDeleted }: 
                   {meta.starred && <Star sx={{ fontSize: 16, color: '#f5a623' }} />}
                   {meta.group && <Chip size="small" label={meta.group} sx={{ height: 18, fontSize: 10 }} />}
                 </Stack>
-                <Typography variant="body2" color="text.secondary" noWrap>原始昵称：{friend.friendNickname || '(未设置)'}</Typography>
-                <Typography variant="caption" color="text.secondary" noWrap sx={{ display: 'block' }}>用户 ID：{friend.friendUserID}</Typography>
+                {originalNickname && <Typography variant="body2" color="text.secondary" noWrap>原始昵称：{originalNickname}</Typography>}
               </Box>
             </Stack>
             {error && <Alert severity="error" sx={{ mb: 1.5 }} onClose={() => setError('')}>{error}</Alert>}
@@ -367,7 +368,7 @@ function GroupDetail({ groupID, compact, onBack, onOpenChat, onDeleted }: {
     const target = transferTarget;
     setTransferTarget(null);
     if (!target) return;
-    await run(async () => { await aimClient.transferGroupOwner(groupID, target.userID); }, `群主已转让给 ${target.nickname || target.userID}`, async () => {
+    await run(async () => { await aimClient.transferGroupOwner(groupID, target.userID); }, `群主已转让给 ${userDisplayName(target.nickname, target.userID, '成员')}`, async () => {
       // 转让后服务端群信息缓存可能尚未过期：先同步本地缓存里的群主/角色，再重新拉取成员列表
       qc.setQueryData(['groups'], (prev: { groupID: string; ownerUserID: string }[] | undefined) => prev?.map((g) => (g.groupID === groupID ? { ...g, ownerUserID: target.userID } : g)));
       qc.setQueryData(['group-detail', groupID], (prev: { ownerUserID: string } | null | undefined) => (prev ? { ...prev, ownerUserID: target.userID } : prev));
@@ -378,7 +379,11 @@ function GroupDetail({ groupID, compact, onBack, onOpenChat, onDeleted }: {
     });
   };
 
-  const name = liveDetail?.groupName || groupID;
+  const name = groupDisplayName(liveDetail?.groupName, groupID, '群聊');
+  const owner = (members.data ?? []).find((m) => m.userID === liveDetail?.ownerUserID);
+  const ownerName = liveDetail?.ownerUserID
+    ? (liveDetail.ownerUserID === me.userID ? '我' : safeNickname(owner?.nickname, liveDetail.ownerUserID))
+    : '';
 
   return (
     <Box sx={{ display: 'flex', flexDirection: 'column', height: '100%', minHeight: 0 }} data-testid="contact-detail-group" data-contact-id={groupID}>
@@ -401,8 +406,7 @@ function GroupDetail({ groupID, compact, onBack, onOpenChat, onDeleted }: {
                   {isOwner && <Chip size="small" label="我是群主" color="primary" />}
                   {!isOwner && myRole === 60 && <Chip size="small" label="我是管理员" />}
                 </Stack>
-                <Typography variant="caption" color="text.secondary" sx={{ display: 'block' }}>群号 {groupID}</Typography>
-                <Typography variant="caption" color="text.secondary">群主 {liveDetail.ownerUserID === me.userID ? '（我）' : liveDetail.ownerUserID} · {members.data?.length ?? liveDetail.memberCount ?? 0} 人</Typography>
+                <Typography variant="caption" color="text.secondary">{ownerName ? `群主 ${ownerName} · ` : ''}{members.data?.length ?? liveDetail.memberCount ?? 0} 人</Typography>
               </Box>
             </Stack>
             {error && <Alert severity="error" sx={{ mb: 1.5 }} onClose={() => setError('')}>{error}</Alert>}
@@ -441,12 +445,12 @@ function GroupDetail({ groupID, compact, onBack, onOpenChat, onDeleted }: {
                 const isMe = m.userID === me.userID;
                 const isMemberOwner = m.roleLevel === 100 || m.userID === liveDetail.ownerUserID;
                 const isAdmin = m.roleLevel === 60;
+                const memberName = isMe ? '我' : userDisplayName(m.nickname, m.userID, '群成员');
                 return (
                   <Stack key={m.userID} direction="row" spacing={1} sx={{ alignItems: 'center', px: 1.25, py: 0.85, borderBottom: '1px solid', borderColor: 'divider' }}>
-                    <Avatar src={m.faceURL} sx={{ width: 32, height: 32, fontSize: 13 }}>{String(m.nickname || m.userID).slice(0, 1)}</Avatar>
+                    <Avatar src={m.faceURL} sx={{ width: 32, height: 32, fontSize: 13 }}>{memberName.slice(0, 1)}</Avatar>
                     <Box sx={{ minWidth: 0, flexGrow: 1 }}>
-                      <Typography variant="body2" noWrap>{m.nickname || m.userID}{isMe ? '（我）' : ''}</Typography>
-                      <Typography variant="caption" color="text.secondary" noWrap sx={{ display: 'block' }}>{m.userID}</Typography>
+                      <Typography variant="body2" noWrap>{memberName}</Typography>
                     </Box>
                     {isMemberOwner && <Chip size="small" label="群主" color="primary" variant="outlined" />}
                     {isAdmin && <Chip size="small" label="管理员" variant="outlined" />}
@@ -482,7 +486,7 @@ function GroupDetail({ groupID, compact, onBack, onOpenChat, onDeleted }: {
           <IconButton size="small" aria-label="关闭邀请成员" disabled={busy} onClick={() => setInviteOpen(false)}><Close fontSize="small" /></IconButton>
         </DialogTitle>
         <DialogContent dividers>
-          <Typography variant="body2" color="text.secondary" sx={{ mb: 1.5 }}>勾选好友或输入完整用户 ID 搜索，支持多选邀请入群。</Typography>
+          <Typography variant="body2" color="text.secondary" sx={{ mb: 1.5 }}>勾选好友或搜索账号，支持多选邀请入群。</Typography>
           <MemberPicker
             friends={friends.data ?? []}
             loading={friends.isLoading}
@@ -491,8 +495,8 @@ function GroupDetail({ groupID, compact, onBack, onOpenChat, onDeleted }: {
             onChange={setInviteSelected}
             excludeIDs={existingMemberIDs}
             selfID={me.userID}
-            inputLabel="搜索好友或输入用户 ID"
-            emptyHint="暂无可邀请的好友，可输入用户 ID 搜索邀请"
+            inputLabel="搜索好友或输入账号"
+            emptyHint="暂无可邀请的好友，可输入账号搜索邀请"
           />
         </DialogContent>
         <DialogActions>
@@ -506,7 +510,7 @@ function GroupDetail({ groupID, compact, onBack, onOpenChat, onDeleted }: {
       <Dialog open={Boolean(transferTarget)} onClose={() => { if (!busy) setTransferTarget(null); }} fullWidth maxWidth="xs">
         <DialogTitle>转让群主</DialogTitle>
         <DialogContent dividers>
-          <Typography variant="body2">确定将群主转让给 <strong>{transferTarget?.nickname || transferTarget?.userID}</strong>？</Typography>
+          <Typography variant="body2">确定将群主转让给 <strong>{transferTarget ? userDisplayName(transferTarget.nickname, transferTarget.userID, '成员') : '该成员'}</strong>？</Typography>
           <Typography variant="body2" color="text.secondary" sx={{ mt: 1 }}>转让后你将不再是群主，管理权限立即变更，此操作不可撤销。</Typography>
         </DialogContent>
         <DialogActions>
@@ -521,7 +525,7 @@ function GroupDetail({ groupID, compact, onBack, onOpenChat, onDeleted }: {
           <Typography variant="body2">
             {confirm?.type === 'dismiss' ? '解散后所有成员将被移出群聊，且不可恢复。确定解散该群聊？'
               : confirm?.type === 'quit' ? '退出后将不再接收该群消息，需要重新被邀请才能加入。确定退出群组？'
-                : `确定将 ${confirm?.member?.nickname || confirm?.member?.userID || '该成员'} 移出群聊？`}
+                : `确定将 ${confirm?.member ? userDisplayName(confirm.member.nickname, confirm.member.userID, '该成员') : '该成员'} 移出群聊？`}
           </Typography>
         </DialogContent>
         <DialogActions>

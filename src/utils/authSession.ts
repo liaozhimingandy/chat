@@ -59,21 +59,14 @@ export interface StoredSession {
   expiresAt?: number | null;
 }
 
-/** 读取本地登录态；token 已过期时清理并返回 null。损坏数据同样清理。 */
-export function loadStoredSession(now = Date.now()): StoredSession | null {
+/** 读取本地登录态但不校验过期，用于自动续期与故障恢复（loadStoredSession 仍会清理过期会话）。 */
+export function peekStoredSession(): StoredSession | null {
   migrateLegacySession();
   const raw = sessionStore().getItem(SESSION_STORAGE_KEY);
   if (!raw) return null;
   try {
     const parsed = JSON.parse(raw) as Partial<StoredSession>;
-    if (!parsed.token || !parsed.user?.userID) {
-      sessionStore().removeItem(SESSION_STORAGE_KEY);
-      return null;
-    }
-    if (isTokenExpired(parsed.token, now)) {
-      sessionStore().removeItem(SESSION_STORAGE_KEY);
-      return null;
-    }
+    if (!parsed.token || !parsed.user?.userID) return null;
     return {
       token: parsed.token,
       user: parsed.user,
@@ -81,9 +74,32 @@ export function loadStoredSession(now = Date.now()): StoredSession | null {
       expiresAt: tokenExpiresAt(parsed.token),
     };
   } catch {
+    return null;
+  }
+}
+
+/** 读取本地登录态；token 已过期时清理并返回 null。损坏数据同样清理。 */
+export function loadStoredSession(now = Date.now()): StoredSession | null {
+  const session = peekStoredSession();
+  if (!session) {
+    // 损坏数据清理（peek 解析失败时不删除，这里维持原有清理语义）
+    migrateLegacySession();
+    const raw = sessionStore().getItem(SESSION_STORAGE_KEY);
+    if (raw) {
+      try {
+        const parsed = JSON.parse(raw) as Partial<StoredSession>;
+        if (!parsed.token || !parsed.user?.userID) sessionStore().removeItem(SESSION_STORAGE_KEY);
+      } catch {
+        sessionStore().removeItem(SESSION_STORAGE_KEY);
+      }
+    }
+    return null;
+  }
+  if (isTokenExpired(session.token, now)) {
     sessionStore().removeItem(SESSION_STORAGE_KEY);
     return null;
   }
+  return session;
 }
 
 export function saveStoredSession(token: string, user: AIMUser): StoredSession {

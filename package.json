@@ -1,7 +1,7 @@
 {
   "name": "aim-web-demo",
   "private": true,
-  "version": "27.1.0-beta",
+  "version": "27.1.2-beta",
   "type": "module",
   "engines": {
     "node": ">=20.19.0"

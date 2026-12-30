@@ -83,7 +83,7 @@ export function DevToolsPage() {
     catch (e) { setError(e instanceof Error ? e.message : '上传失败'); addRecord({ name: '媒体上传', passed: 0, failed: 1, at: new Date().toISOString(), detail: String(e) }); }
   };
   const exportJSON = () => download(`aim-devtools-${Date.now()}.json`, JSON.stringify(records, null, 2), 'application/json');
-  const exportMarkdown = () => download(`aim-devtools-${Date.now()}.md`, `# AIM Web 测试报告\n\n- 时间: ${new Date().toISOString()}\n- 用户: ${user?.userID}\n- 环境: ${aimClient.apiURL || 'same-origin'} / ${aimClient.gatewayURL} / ${aimClient.brokerURL}\n\n| 测试 | 成功 | 失败 | 耗时 | 时间 |\n|---|---|---|---|---|\n${records.map((r) => `| ${r.name} | ${r.passed} | ${r.failed} | ${r.durationMs ?? '-'} | ${r.at} |`).join('\n')}\n\n## 明细\n${records.map((r) => `### ${r.name}\n\n\`\`\`\n${r.detail || ''}\n\`\`\``).join('\n\n')}`, 'text/markdown');
+  const exportMarkdown = () => download(`aim-devtools-${Date.now()}.md`, `# AIM Web 测试报告\n\n- 时间: ${new Date().toISOString()}\n- 用户: ${user?.nickname && user.nickname !== user.userID ? user.nickname : '用户'}\n- 环境: ${aimClient.apiURL || 'same-origin'} / ${aimClient.gatewayURL} / ${aimClient.brokerURL}\n\n| 测试 | 成功 | 失败 | 耗时 | 时间 |\n|---|---|---|---|---|\n${records.map((r) => `| ${r.name} | ${r.passed} | ${r.failed} | ${r.durationMs ?? '-'} | ${r.at} |`).join('\n')}\n\n## 明细\n${records.map((r) => `### ${r.name}\n\n\`\`\`\n${r.detail || ''}\n\`\`\``).join('\n\n')}`, 'text/markdown');
 
   return (
     <Box sx={{ maxWidth: 1100, mx: 'auto', p: { xs: 2, md: 3 } }}>
@@ -93,7 +93,7 @@ export function DevToolsPage() {
         <Paper elevation={0} sx={{ p: 2.5, border: '1px solid', borderColor: 'divider' }}>
           <Typography style={{ fontWeight: 650 }} sx={{ mb: 1.5 }}>连接诊断</Typography>
           <TableContainer><Table size="small"><TableBody>
-            <Row k="API 地址" v={aimClient.apiURL || '同源 /api'} /><Row k="Gateway" v={aimClient.gatewayURL} /><Row k="Token Broker" v={aimClient.brokerURL} /><Row k="当前用户" v={user?.userID || '-'} />
+            <Row k="API 地址" v={aimClient.apiURL || '同源 /api'} /><Row k="Gateway" v={aimClient.gatewayURL} /><Row k="Token Broker" v={aimClient.brokerURL} /><Row k="当前用户" v={user?.nickname && user.nickname !== user.userID ? user.nickname : '用户'} />
             <Row k="连接状态" v={connection} /><Row k="最近心跳" v={lastHeartbeatAt ? new Date(lastHeartbeatAt).toLocaleTimeString() : '等待中'} />
             <Row k="重连次数" v={String(aimClient.reconnectCount)} /><Row k="最后错误" v={lastError || '无'} /><Row k="客户端版本" v={`aim-web ${APP_VERSION} (Go SDK wasm)`} />
           </TableBody></Table></TableContainer>
@@ -103,7 +103,7 @@ export function DevToolsPage() {
         <Paper elevation={0} sx={{ p: 2.5, border: '1px solid', borderColor: 'divider' }}>
           <Typography style={{ fontWeight: 650 }} sx={{ mb: 1.5 }}>消息测试</Typography>
           <Stack spacing={1.5}>
-            <Stack direction="row" spacing={1}><TextField select size="small" label="类型" value={mode} onChange={(e) => setMode(e.target.value as 'peer' | 'group')} sx={{ width: 120 }}><MenuItem value="peer">单聊</MenuItem><MenuItem value="group">群聊</MenuItem></TextField><TextField size="small" label={mode === 'peer' ? '接收用户 ID' : '群组 ID'} value={target} onChange={(e) => setTarget(e.target.value)} fullWidth /></Stack>
+            <Stack direction="row" spacing={1}><TextField select size="small" label="类型" value={mode} onChange={(e) => setMode(e.target.value as 'peer' | 'group')} sx={{ width: 120 }}><MenuItem value="peer">单聊</MenuItem><MenuItem value="group">群聊</MenuItem></TextField><TextField size="small" label={mode === 'peer' ? '接收账号标识' : '群组标识'} value={target} onChange={(e) => setTarget(e.target.value)} fullWidth /></Stack>
             <Stack direction="row" spacing={1}><TextField size="small" type="number" label="条数" value={count} onChange={(e) => setCount(Math.max(1, Math.min(50, Number(e.target.value))))} sx={{ width: 110 }} /><TextField size="small" type="number" label="间隔 ms" value={interval} onChange={(e) => setIntervalMs(Math.max(0, Number(e.target.value)))} sx={{ width: 130 }} /><TextField size="small" label="内容前缀" value={textBase} onChange={(e) => setTextBase(e.target.value)} fullWidth /></Stack>
             <Button variant="contained" startIcon={running ? <CircularProgress size={16} color="inherit" /> : <PlayArrow />} disabled={running || !target} onClick={runMessageTest}>执行受控发送测试</Button>
             <Typography variant="caption" color="text.secondary">测试消息带 devtools-test 标识，最多 50 条；不会自动对生产环境执行。</Typography>

@@ -6,7 +6,8 @@ import { aimClient } from '../../services/aim/client';
 import { useAuthStore } from '../../stores/auth';
 import { conversationPreview } from '../../utils/messagePreview';
 import { ContentType, decodeTextContent } from '../../utils/messageContent';
-import { directConversationID, groupConversationID } from '../../utils/conversation';
+import { directConversationID, groupConversationID, conversationPeer } from '../../utils/conversation';
+import { groupDisplayName, userDisplayName } from '../../utils/displayName';
 import type { Conversation, Friend, GroupInfo, SearchMessageHit } from '../../types/aim';
 
 /** 搜索结果来自 SDK 本地库，文本类内容的 content 是 base64，需要先解码再展示 */
@@ -62,8 +63,12 @@ export function GlobalSearchDialog({ open, onClose }: { open: boolean; onClose: 
     return () => { cancelled = true; window.clearTimeout(timer); };
   }, [keyword, open]);
 
+  const convTitle = (c: Conversation) => c.conversationID.startsWith('sg_')
+    ? groupDisplayName(c.displayName, c.conversationID.slice(3), '群聊')
+    : userDisplayName(c.displayName, conversationPeer(c.conversationID, me.userID), '用户');
+  const friendTitle = (f: Friend) => userDisplayName(f.remark || f.friendNickname, f.friendUserID, '好友');
   const q = keyword.trim().toLowerCase();
-  const matchedConversations = useMemo(() => conversations.filter((c) => !q || (c.displayName || c.conversationID).toLowerCase().includes(q)), [conversations, q]);
+  const matchedConversations = useMemo(() => conversations.filter((c) => !q || (c.displayName || '').toLowerCase().includes(q)), [conversations, q]);
   const matchedFriends = useMemo(() => friends.filter((f) => !q || `${f.remark || ''} ${f.friendNickname || ''} ${f.friendUserID}`.toLowerCase().includes(q)), [friends, q]);
   const matchedGroups = useMemo(() => groups.filter((g) => !q || `${g.groupName || ''} ${g.groupID}`.toLowerCase().includes(q)), [groups, q]);
 
@@ -113,9 +118,9 @@ export function GlobalSearchDialog({ open, onClose }: { open: boolean; onClose: 
           <List dense disablePadding>
             {matchedConversations.slice(0, 8).map((c) => (
               <ListItemButton key={c.conversationID} onClick={() => goConversation(c)} sx={{ borderRadius: 2 }}>
-                <ListItemAvatar><Avatar src={c.faceURL} sx={{ width: 34, height: 34 }}>{(c.displayName || '?').slice(0, 1)}</Avatar></ListItemAvatar>
+                <ListItemAvatar><Avatar src={c.faceURL} sx={{ width: 34, height: 34 }}>{(convTitle(c) || '?').slice(0, 1)}</Avatar></ListItemAvatar>
                 <ListItemText
-                  primary={<HighlightText text={c.displayName || c.conversationID} keyword={keyword} />}
+                  primary={<HighlightText text={convTitle(c)} keyword={keyword} />}
                   secondary={<HighlightText text={conversationPreview(c.msgInfo?.contentType, c.msgInfo?.content, me.userID) || '暂无消息'} keyword={keyword} />} />
               </ListItemButton>
             ))}
@@ -125,8 +130,8 @@ export function GlobalSearchDialog({ open, onClose }: { open: boolean; onClose: 
           <List dense disablePadding>
             {matchedFriends.slice(0, 8).map((f) => (
               <ListItemButton key={f.friendUserID} onClick={() => { onClose(); navigate(`/app/contacts?friend=${encodeURIComponent(f.friendUserID)}`); }} sx={{ borderRadius: 2 }}>
-                <ListItemAvatar><Avatar src={f.friendFaceURL} sx={{ width: 34, height: 34 }}>{(f.remark || f.friendNickname || f.friendUserID).slice(0, 1)}</Avatar></ListItemAvatar>
-                <ListItemText primary={<HighlightText text={f.remark || f.friendNickname || f.friendUserID} keyword={keyword} />} secondary={f.friendUserID} />
+                <ListItemAvatar><Avatar src={f.friendFaceURL} sx={{ width: 34, height: 34 }}>{friendTitle(f).slice(0, 1)}</Avatar></ListItemAvatar>
+                <ListItemText primary={<HighlightText text={friendTitle(f)} keyword={keyword} />} />
               </ListItemButton>
             ))}
           </List>
@@ -135,8 +140,8 @@ export function GlobalSearchDialog({ open, onClose }: { open: boolean; onClose: 
           <List dense disablePadding>
             {matchedGroups.slice(0, 8).map((g) => (
               <ListItemButton key={g.groupID} onClick={() => { onClose(); navigate(`/app/conversations?c=${encodeURIComponent(groupConversationID(g.groupID))}`); }} sx={{ borderRadius: 2 }}>
-                <ListItemAvatar><Avatar src={g.faceURL} sx={{ width: 34, height: 34 }}>{(g.groupName || '?').slice(0, 1)}</Avatar></ListItemAvatar>
-                <ListItemText primary={<HighlightText text={g.groupName || g.groupID} keyword={keyword} />} secondary={`${g.groupID} · ${g.memberCount || 0} 人`} />
+                <ListItemAvatar><Avatar src={g.faceURL} sx={{ width: 34, height: 34 }}>{(groupDisplayName(g.groupName, g.groupID, '群聊')).slice(0, 1)}</Avatar></ListItemAvatar>
+                <ListItemText primary={<HighlightText text={groupDisplayName(g.groupName, g.groupID, '群聊')} keyword={keyword} />} secondary={`${g.memberCount || 0} 人`} />
               </ListItemButton>
             ))}
           </List>
@@ -147,8 +152,8 @@ export function GlobalSearchDialog({ open, onClose }: { open: boolean; onClose: 
           <List dense disablePadding>
             {hits.slice(0, 20).map((hit) => (
               <ListItemButton key={`${hit.conversationID}-${hit.message.clientMsgID}`} onClick={() => goMessage(hit)} sx={{ borderRadius: 2 }}>
-                <ListItemAvatar><Avatar sx={{ width: 34, height: 34, fontSize: 13 }}>{(hit.message.senderNickname || hit.message.sendID || '?').slice(0, 1)}</Avatar></ListItemAvatar>
-                <ListItemText primary={<HighlightText text={hitMessagePreview(hit.message) || '[消息]'} keyword={keyword} />} secondary={`${hit.message.senderNickname || hit.message.sendID} · ${new Date(hit.message.sendTime).toLocaleString()}`} />
+                <ListItemAvatar><Avatar sx={{ width: 34, height: 34, fontSize: 13 }}>{(userDisplayName(hit.message.senderNickname, hit.message.sendID, '成员')).slice(0, 1)}</Avatar></ListItemAvatar>
+                <ListItemText primary={<HighlightText text={hitMessagePreview(hit.message) || '[消息]'} keyword={keyword} />} secondary={`${userDisplayName(hit.message.senderNickname, hit.message.sendID, '成员')} · ${new Date(hit.message.sendTime).toLocaleString()}`} />
                 <Chip size="small" label={hit.message.groupID ? '群聊' : '单聊'} variant="outlined" />
               </ListItemButton>
             ))}

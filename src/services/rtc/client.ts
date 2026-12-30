@@ -4,7 +4,7 @@
  */
 import axios from 'axios';
 import { loadEndpoints } from '../aim-client/endpoints';
-import { loadStoredSession } from '../../utils/authSession';
+import { ensureFreshAccessTokenForRequest } from '../auth/tokenRefresh';
 
 export const CallType = { Audio: 1, Video: 2 } as const;
 export type CallTypeValue = (typeof CallType)[keyof typeof CallType];
@@ -66,15 +66,16 @@ export function deviceID(): string {
   return id;
 }
 
-function currentToken(): string {
+async function currentToken(): Promise<string> {
   // WEB-03：登录态统一从 authSession（sessionStorage）读取，不再直接解析 localStorage 明文。
-  const session = loadStoredSession();
-  if (!session?.token) throw new RtcError('未登录', 1001);
-  return session.token;
+  // 发起/轮询通话前先确保 Access Token 已续期，避免页面休眠后旧 token 过期导致通话接口 401。
+  const token = await ensureFreshAccessTokenForRequest();
+  if (!token) throw new RtcError('未登录', 1001);
+  return token;
 }
 
 async function post<T>(path: string, body: Record<string, unknown>): Promise<T> {
-  const token = currentToken();
+  const token = await currentToken();
   const resp = await axios.post<{ errCode: number; errMsg: string; data: T }>(`${loadEndpoints().apiURL}${path}`, body, {
     headers: { token, operationID: `aim-rtc-${Date.now()}` },
     timeout: 15000,

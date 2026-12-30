@@ -3,6 +3,7 @@ import {
   isSessionAuthFailure,
   isTokenExpired,
   loadStoredSession,
+  peekStoredSession,
   removeStoredSession,
   saveStoredSession,
   SESSION_STORAGE_KEY,
@@ -47,6 +48,18 @@ describe('authSession 登录态持久化', () => {
     expect(sessionStorage.getItem(SESSION_STORAGE_KEY)).toBeNull();
 
     sessionStorage.setItem(SESSION_STORAGE_KEY, '{broken');
+    expect(loadStoredSession()).toBeNull();
+    expect(sessionStorage.getItem(SESSION_STORAGE_KEY)).toBeNull();
+  });
+
+  it('peekStoredSession 可读取过期会话用于自动续期，且不会提前清理', () => {
+    const expired = fakeJwt({ exp: Math.floor(Date.now() / 1000) - 10 });
+    sessionStorage.setItem(SESSION_STORAGE_KEY, JSON.stringify({ token: expired, user }));
+    const peeked = peekStoredSession();
+    expect(peeked?.token).toBe(expired);
+    expect(peeked?.user.userID).toBe('u1');
+    expect(sessionStorage.getItem(SESSION_STORAGE_KEY)).not.toBeNull();
+    // 非续期路径仍维持原语义：直接读取时不返回过期会话并清理
     expect(loadStoredSession()).toBeNull();
     expect(sessionStorage.getItem(SESSION_STORAGE_KEY)).toBeNull();
   });

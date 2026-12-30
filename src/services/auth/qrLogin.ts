@@ -17,6 +17,11 @@ const WEB_DEVICE_ID_KEY = 'aim.web.deviceId';
  * 这里额外保存 Refresh Token 与 device_id，供后续会话续期/设备管理使用（服务端按 device_id 维度撤销）。
  */
 const QR_AUTH_KEY = 'aim.auth.qr';
+// 隐私模式/存储被禁用时 localStorage 写入会失败，保留一份内存态，避免刷新令牌轮换后丢失旧令牌被服务端判重放。
+let memoryQrAuth: StoredQrAuth | null = null;
+let useMemoryQrAuth = false;
+// 退出登录/清空凭证时递增；刷新请求返回后若发现版本变化，丢弃结果，避免把已退出会话的令牌写回来。
+let qrCredentialsEpoch = 0;
 
 export interface QrCreateResult {
   qr_login_id: string;
@@ -168,20 +173,24 @@ export interface StoredQrAuth {
 }
 
 export function saveQrCredentials(login: QrLoginToken): void {
+  const payload: StoredQrAuth = {
+    user_id: login.user_id,
+    device_id: login.device_id,
+    refresh_token: login.refresh_token,
+    saved_at: Date.now(),
+  };
+  memoryQrAuth = payload;
   try {
-    const payload: StoredQrAuth = {
-      user_id: login.user_id,
-      device_id: login.device_id,
-      refresh_token: login.refresh_token,
-      saved_at: Date.now(),
-    };
     localStorage.setItem(QR_AUTH_KEY, JSON.stringify(payload));
+    useMemoryQrAuth = false;
   } catch {
-    // localStorage 不可用（隐私模式）时不影响本次登录
+    // localStorage 不可用（隐私模式）时不影响本次登录，刷新续期改读内存副本
+    useMemoryQrAuth = true;
   }
 }
 
 export function loadQrCredentials(): StoredQrAuth | null {
+  if (useMemoryQrAuth) return memoryQrAuth ? { ...memoryQrAuth } : null;
   try {
     const raw = localStorage.getItem(QR_AUTH_KEY);
     if (!raw) return null;
@@ -199,10 +208,17 @@ export function loadQrCredentials(): StoredQrAuth | null {
 }
 
 export function clearQrCredentials(): void {
+  qrCredentialsEpoch += 1;
+  memoryQrAuth = null;
+  useMemoryQrAuth = false;
   try {
     localStorage.removeItem(QR_AUTH_KEY);
   } catch {
     // ignore
   }
+}
+
+export function getQrCredentialsEpoch(): number {
+  return qrCredentialsEpoch;
 }
 

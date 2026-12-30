@@ -21,6 +21,7 @@ import StickerImage from './StickerImage';
 import { BubbleTail } from './BubbleTail';
 import { BRAND_COLOR } from '../../app/theme';
 import { useTheme } from '@mui/material/styles';
+import { safeNickname, userDisplayName } from '../../utils/displayName';
 
 export interface MessageBubbleProps {
   message: MessageData;
@@ -84,7 +85,7 @@ export function MessageBubble({ message, mine, onRetry, showAvatar = true, showN
 
   const sticker = message.contentType === ContentType.CUSTOM ? parseSticker(message.content) : undefined;
   const isMedia = message.contentType === ContentType.PICTURE || message.contentType === ContentType.VIDEO || Boolean(sticker);
-  const senderName = message.senderNickname || message.sendID;
+  const senderName = userDisplayName(message.senderNickname, message.sendID, '成员');
   const failed = mine && message.status === 'failed';
   const failure = failed ? describeSendFailure(message.error) : null;
 
@@ -255,7 +256,7 @@ function MergeBubble({ message }: { message: MessageData }) {
             const content = typeof item.content === 'string' ? item.content : '';
             const type = Number(item.contentType ?? 101);
             const summary = type === 101 ? content : summarizeQuoted(item);
-            const sender = String(item.senderNickname || item.sendID || '成员');
+            const sender = userDisplayName(String(item.senderNickname || ''), String(item.sendID || ''), '成员');
             return (
               <Box key={idx} sx={{ py: 0.75, borderBottom: idx < items.length - 1 ? '1px solid' : 0, borderColor: 'divider' }}>
                 <Typography variant="caption" color="text.secondary">{sender}{item.sendTime ? ` · ${formatTime(Number(item.sendTime))}` : ''}</Typography>
@@ -318,14 +319,11 @@ function renderContent(message: MessageData, mine: boolean, onLocateMessage?: (c
       const at = parseAtText(message.content);
       if (!at) return <Typography variant="body2" sx={{ whiteSpace: 'pre-wrap' }}>{decodeTextContent(message.content)}</Typography>;
       const atAll = at.atUserList?.includes('AtAllTag');
-      const others = (at.atUserList ?? []).filter((id) => id !== 'AtAllTag');
       return (
         <Box sx={{ minWidth: 0 }}>
           <Typography variant="body2" sx={{ whiteSpace: 'pre-wrap', fontWeight: 500 }}>{at.text}</Typography>
-          {(atAll || others.length > 0) && (
-            <Typography variant="caption" sx={{ display: 'block', opacity: 0.78, mt: 0.25 }}>
-              {atAll ? '@所有人' : `@ ${others.join('、')}`}
-            </Typography>
+          {atAll && (
+            <Typography variant="caption" sx={{ display: 'block', opacity: 0.78, mt: 0.25 }}>@所有人</Typography>
           )}
         </Box>
       );
@@ -359,13 +357,13 @@ function renderContent(message: MessageData, mine: boolean, onLocateMessage?: (c
 
     case ContentType.CARD: {
       const card = parseCard(message.content);
+      const cardName = safeNickname(card?.nickname, card?.userID) || '用户';
       return (
         <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, minWidth: 170 }}>
-          <Avatar src={card?.faceURL} sx={{ width: 38, height: 38 }}>{(card?.nickname || card?.userID || '?').slice(0, 1)}</Avatar>
+          <Avatar src={card?.faceURL} sx={{ width: 38, height: 38 }}>{cardName.slice(0, 1)}</Avatar>
           <Box sx={{ minWidth: 0 }}>
             <Typography variant="caption" sx={{ opacity: 0.7, display: 'block' }}>个人名片</Typography>
-            <Typography variant="body2" style={{ fontWeight: 600 }} noWrap>{card?.nickname || card?.userID || '名片'}</Typography>
-            {card?.userID ? <Typography variant="caption" sx={{ opacity: 0.75 }}>ID: {card.userID}</Typography> : null}
+            <Typography variant="body2" style={{ fontWeight: 600 }} noWrap>{cardName}</Typography>
           </Box>
         </Box>
       );
@@ -405,7 +403,9 @@ function renderContent(message: MessageData, mine: boolean, onLocateMessage?: (c
       const quotePreviewText = typeof elem?.quoteText === 'string' && elem.quoteText
         ? elem.quoteText
         : quoted ? summarizeQuoted(quoted) : '';
-      const quoteSender = quoted ? String(quoted.senderNickname || quoted.sendID || '') : '';
+      const quoteSender = quoted
+        ? safeNickname(String(quoted.senderNickname || ''), String(quoted.sendID || quoted.senderID || ''))
+        : '';
       const quotedID = quoted && typeof quoted.clientMsgID === 'string' ? quoted.clientMsgID : '';
       const canLocate = Boolean(quotedID && onLocateMessage);
       return (

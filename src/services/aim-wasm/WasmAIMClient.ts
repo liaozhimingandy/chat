@@ -4,7 +4,12 @@ import { loadEndpoints, type AIMEndpoints } from '../aim-client/endpoints';
 import { AIMError } from '../aim-client/AIMClient';
 import { bytesToBase64, decodeMessageText, encodeMessageText } from '../aim-client/protocol';
 import { conversationPeer, directConversationID } from '../../utils/conversation';
-import { loadStoredSession, removeStoredSession, saveStoredSession } from '../../utils/authSession';
+import {
+  isSessionAuthFailure, isTokenExpired, peekStoredSession, removeStoredSession,
+  saveStoredSession, tokenExpiresAt,
+} from '../../utils/authSession';
+import { loadQrCredentials } from '../auth/qrLogin';
+import { refreshWebSessionToken, SessionRefreshError } from '../auth/tokenRefresh';
 import { NOTICE_LABELS } from '../../utils/messageContent';
 import { compareMessageOrder, newUUIDv7, normalizeSeq, parseSeq } from '../../utils/message-order';
 import {
@@ -12,6 +17,7 @@ import {
   saveFailedMessage, saveSendFailure,
 } from '../../utils/sendFailure';
 import { bindEventCallback, getWasmEventDiagnostics, loadWasmSdk, unwrapGoResult, type GoSdkEvent } from './sdk';
+import { groupDisplayName, safeNickname, userDisplayName } from '../../utils/displayName';
 import type {
   AIMClientOptions, AIMEventMap, AIMUser, BlackUser, ConnectionState, Conversation, Friend, FriendRequest,
   GroupInfo, GroupMember, HistoryPage, MessageData, SearchMessageHit, MessageSearchParams, StrangerMsgRequest, UploadResult,
@@ -52,6 +58,16 @@ interface SdkConversation {
 }
 
 const genOperationID = () => `aim-wasm-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+// Go SDK getLoginStatus 枚举：1=LogoutStatus，2=Logging，3=Logged（见 aim-core-sdk/aim_sdk/userRelated.go）
+const SDK_STATUS_LOGOUT = 1;
+const SDK_STATUS_LOGGING = 2;
+const SDK_STATUS_LOGGED = 3;
+// Go SDK LogoutTips：带这个 operationID 时 logout 只关本地连接/本地库，不向服务端注销当前会话。
+// 刷新令牌后重启 SDK、或重新扫码登录前清旧登录态时必须用它，普通 logout 会把仍有效的新会话一起作废。
+const SDK_LOCAL_LOGOUT_OPERATION_ID = 'js sdk socket close';
+// Access Token 默认 120 分钟；提前 10 分钟刷新，页面休眠/后台节流时再靠过期事件兜底。
+const TOKEN_REFRESH_LEAD_MS = 10 * 60 * 1000;
+const TOKEN_REFRESH_MIN_DELAY_MS = 5_000;
 // Go wasm 侧 reject 的是普通对象 {errCode,errMsg}，包装成 AIMError 后错误码在 code 字段
 const errorCodeOf = (error: unknown): number | undefined => {
   const e = error as { errCode?: number; code?: number } | null | undefined;
@@ -172,6 +188,16 @@ export class WasmAIMClient {
   private conversationOverrides = new Map<string, { isPinned?: boolean; recvMsgOpt?: number; draftText?: string; unreadCount?: number }>();
   private connectedAt = 0;
   private connectionWaiters: Array<{ resolve: () => void; reject: (error: Error) => void }> = [];
+  // 登录态自动续期/静默重登状态
+  private refreshTimer = 0;
+  private recoveryRetryTimer = 0;
+  private refreshInFlight: Promise<string> | null = null;
+  private sessionMaintenance: Promise<void> | null = null;
+  private maintenancePending = false;
+  private sdkResetPromise: Promise<void> | null = null;
+  private recoveryAttempt = 0;
+  private sessionGeneration = 0;
+  private lifecycleBound = false;
   lastHeartbeatAt = 0;
   lastError = '';
   reconnectCount = 0;
@@ -200,6 +226,7 @@ export class WasmAIMClient {
   }
 
   async initialize(): Promise<void> {
+    this.bindLifecycleListeners();
     // 无论是否有本地会话，进入登录页面前都先把 wasm 基础运行时（36MB 脚本/wasm/DB 桥）
     // 加载完，避免用户点登录时还停在「SDK 未就绪」；initSDK 留到登录时再调用，
     // 这样在登录页修改连接地址后仍能按新地址初始化内核。
@@ -209,13 +236,48 @@ export class WasmAIMClient {
       // 预加载失败不回退阻塞登录页，点击登录时会重试并把真实错误显示出来
       this.lastError = describeError(error);
     }
-    // 使用本地持久化会话恢复登录态：只有 JWT 明确过期或数据损坏时才清理；
-    // 网络抖动/内核加载失败不能清空 aim.session，后续 connect 会自动重试。
-    const session = loadStoredSession();
-    if (session) {
-      this.token = session.token;
-      this.currentUser = session.user;
+    // 会话已过期但本地还有扫码 Refresh Token 时，先静默续期，避免刷新页面直接退回登录页。
+    // 只有刷新被服务端明确拒绝才清理；网络抖动保留会话交给 connect 重试。
+    const stored = peekStoredSession();
+    if (!stored) return;
+    this.token = stored.token;
+    this.currentUser = stored.user;
+    if (!isTokenExpired(stored.token)) {
+      this.startTokenRefreshSchedule();
+      return;
     }
+    const credentials = loadQrCredentials();
+    if (!credentials?.refresh_token || !credentials.device_id
+      || (credentials.user_id && credentials.user_id !== stored.user.userID)) {
+      // 没有可用的刷新凭证（如手动 Token 登录）：维持原行为，过期会话清理后回登录页
+      this.token = '';
+      this.currentUser = null;
+      removeStoredSession();
+      return;
+    }
+    try {
+      await this.refreshAccessToken('init');
+    } catch (error) {
+      if (error instanceof SessionRefreshError && error.authInvalid) {
+        this.token = '';
+        this.currentUser = null;
+        return;
+      }
+      // 网络错误：保留用户与旧 token，Bootstrap 的 connect 重试会在网络恢复后继续自动续期
+      this.lastError = error instanceof Error ? error.message : describeError(error);
+    }
+  }
+
+  private bindLifecycleListeners(): void {
+    if (this.lifecycleBound || typeof window === 'undefined') return;
+    this.lifecycleBound = true;
+    const onResume = () => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+      this.handleSessionResume();
+    };
+    document.addEventListener('visibilitychange', onResume);
+    window.addEventListener('focus', onResume);
+    window.addEventListener('online', onResume);
   }
 
   async connect(): Promise<void> {
@@ -233,42 +295,95 @@ export class WasmAIMClient {
     return this.connectPromise;
   }
 
-  private async preflightSession(): Promise<void> {
+  private async preflightOnce(token: string): Promise<void> {
     let resp: { data: ApiResponse<{ usersInfo?: Array<Record<string, unknown>> }> };
     try {
       resp = await this.http.post<ApiResponse<{ usersInfo?: Array<Record<string, unknown>> }>>(
         '/user/get_users_info',
         { userIDs: [this.currentUser!.userID] },
-        { headers: { operationID: genOperationID(), token: this.token }, timeout: 8000 },
+        { headers: { operationID: genOperationID(), token }, timeout: 8000 },
       );
     } catch (error) {
       const status = (error as { response?: { status?: number } })?.response?.status;
       const message = status === 401 || status === 403
         ? '登录态已失效，请重新登录'
         : '无法连接服务器，请检查网络或服务地址';
-      this.lastError = message;
-      this.setState('error');
-      this.emit('error', message);
-      throw new AIMError(message, status === 401 || status === 403 ? 1507 : -1);
+      throw new AIMError(message, status === 401 || status === 403 ? status : -1);
     }
     const payload = resp.data;
     if (payload.errCode !== 0) {
       const raw = payload.errMsg || '登录态校验失败';
       const tokenRelated = /token|登录态|未登录|未授权/i.test(raw) || (payload.errCode >= 1501 && payload.errCode <= 1507);
-      const message = tokenRelated ? `登录态已失效或 Token 无效（${raw}），请重新登录` : raw;
-      this.lastError = message;
-      this.setState('error');
-      this.emit('error', message);
-      throw new AIMError(message, tokenRelated ? 1507 : payload.errCode);
+      throw new AIMError(tokenRelated ? `登录态已失效或 Token 无效（${raw}），请重新登录` : raw, tokenRelated ? 1507 : payload.errCode);
     }
     const users = payload.data?.usersInfo ?? [];
     if (!users.some((u) => String(u.userID ?? '') === this.currentUser!.userID)) {
-      const message = '登录态已失效：用户不存在或 Token 与用户不匹配，请重新登录';
+      throw new AIMError('登录态已失效：用户不存在或 Token 与用户不匹配，请重新登录', 1507);
+    }
+  }
+
+  private async preflightSession(): Promise<void> {
+    try {
+      await this.preflightOnce(this.token);
+      return;
+    } catch (error) {
+      if (!this.isTokenAuthFailure(error)) {
+        const message = error instanceof AIMError && error.code !== -1
+          ? error.message
+          : '无法连接服务器，请检查网络或服务地址';
+        this.lastError = message;
+        this.setState('error');
+        this.emit('error', message);
+        throw error instanceof AIMError ? error : new AIMError(message, -1);
+      }
+    }
+
+    // Access Token 过期但扫码 Refresh Token 仍有效：静默刷新后重试一次预检
+    try {
+      const token = await this.refreshAccessToken('preflight');
+      await this.preflightOnce(token);
+    } catch (error) {
+      if (error instanceof SessionRefreshError) {
+        if (error.authInvalid) {
+          const message = '登录态已失效，请重新登录';
+          this.lastError = message;
+          this.setState('error');
+          this.emit('error', message);
+          throw new AIMError(message, 1507);
+        }
+        const message = '无法连接服务器，请检查网络或服务地址';
+        this.lastError = message;
+        this.setState('error');
+        this.emit('error', message);
+        throw new AIMError(message, -1);
+      }
+      if (this.isTokenAuthFailure(error)) {
+        const message = '登录态已失效或 Token 无效，请重新登录';
+        this.lastError = message;
+        this.setState('error');
+        this.emit('error', message);
+        throw new AIMError(message, 1507);
+      }
+      const message = error instanceof Error ? error.message : '无法连接服务器，请检查网络或服务地址';
       this.lastError = message;
       this.setState('error');
       this.emit('error', message);
-      throw new AIMError(message, 1507);
+      throw error instanceof AIMError ? error : new AIMError(message, -1);
     }
+  }
+
+  private isTokenAuthFailure(error: unknown): boolean {
+    if (error instanceof SessionRefreshError) return error.authInvalid;
+    const e = error as { errCode?: number; code?: number; message?: string; response?: { status?: number } } | null | undefined;
+    const code = typeof e?.errCode === 'number'
+      ? e.errCode
+      : typeof e?.message === 'string' && /（\d+）|\(\d+\)/.test(e.message)
+        ? Number((e.message.match(/[（(](\d+)[）)]/) || [])[1])
+        : undefined;
+    if (code === 401 || code === 403 || (code !== undefined && code >= 1501 && code <= 1507)) return true;
+    const status = e?.response?.status;
+    if (status === 401 || status === 403) return true;
+    return isSessionAuthFailure(error);
   }
 
   async login(userID: string, nickname?: string): Promise<AIMUser> {
@@ -277,7 +392,7 @@ export class WasmAIMClient {
     );
     if (resp.data.errCode !== 0 || !resp.data.data?.token) throw new AIMError(resp.data.errMsg || '登录失败', resp.data.errCode);
     this.token = resp.data.data.token;
-    this.currentUser = resp.data.data.user;
+    this.currentUser = { ...resp.data.data.user, nickname: safeNickname(resp.data.data.user?.nickname, resp.data.data.user?.userID) };
     this.latestOverrides.clear();
     saveStoredSession(this.token, this.currentUser);
     await this.sdkLogin();
@@ -290,7 +405,7 @@ export class WasmAIMClient {
     );
     if (resp.data.errCode !== 0 || !resp.data.data?.token) throw new AIMError(resp.data.errMsg || '注册失败', resp.data.errCode);
     this.token = resp.data.data.token;
-    this.currentUser = resp.data.data.user;
+    this.currentUser = { ...resp.data.data.user, nickname: safeNickname(resp.data.data.user?.nickname, resp.data.data.user?.userID) };
     this.latestOverrides.clear();
     saveStoredSession(this.token, this.currentUser);
     await this.sdkLogin();
@@ -306,7 +421,7 @@ export class WasmAIMClient {
       ? claims.UserID
       : typeof claims?.userID === 'string' ? claims.userID : '';
     const userID = userIDHint.trim() || claimUserID;
-    if (!userID) throw new AIMError('无法从 Token 解析用户 ID，请手动填写用户 ID', 1001);
+    if (!userID) throw new AIMError('无法从 Token 解析账号信息，请手动填写账号标识', 1001);
 
     const claimPlatformID = Number(claims?.PlatformID ?? claims?.platformID ?? 0);
     if (claimPlatformID === 10) {
@@ -316,19 +431,41 @@ export class WasmAIMClient {
     const previousToken = this.token;
     const previousUser = this.currentUser;
     this.token = token;
-    this.currentUser = { userID, nickname: userID, faceURL: '' };
+    this.currentUser = { userID, nickname: '', faceURL: '' };
     try {
-      const users = await this.getUsersInfo([userID]);
-      if (!users.length) throw new AIMError(`用户 ${userID} 不存在，请先注册`, 1002);
-      this.currentUser = users[0];
+      // 登录校验直接用新 token 发请求，不参与旧会话的自动刷新，避免拿旧 Refresh Token 掩盖新 token 的错误
+      const resp = await this.http.post<ApiResponse<{ usersInfo?: Array<Record<string, unknown>> }>>(
+        '/user/get_users_info',
+        { userIDs: [userID] },
+        { headers: { operationID: genOperationID(), token }, timeout: 10000 },
+      );
+      const payload = resp.data;
+      if (payload.errCode !== 0) {
+        throw new AIMError(payload.errMsg || 'Token 校验失败', payload.errCode);
+      }
+      const users = (payload.data?.usersInfo ?? []).map((u) => ({
+        userID: String(u.userID ?? ''), nickname: String(u.nickname ?? ''), faceURL: String(u.faceURL ?? ''),
+        createTime: Number(u.createTime ?? 0), userName: String(u.userName ?? ''),
+      }));
+      if (!users.length) throw new AIMError('用户不存在，请先注册', 1002);
+      const me = users[0];
+      this.currentUser = { ...me, nickname: safeNickname(me.nickname, me.userID) };
     } catch (error) {
       this.token = previousToken;
       this.currentUser = previousUser;
-      throw new AIMError(error instanceof Error ? error.message : 'Token 校验失败', 1001);
+      const normalized = this.normalizeRequestError(error);
+      if (this.isTokenAuthFailure(normalized)) {
+        throw new AIMError('登录凭证无效或已过期，请重新扫码登录', 1507);
+      }
+      throw new AIMError(normalized instanceof Error ? normalized.message : 'Token 校验失败', 1001);
     }
 
+    this.sessionGeneration += 1;
     this.latestOverrides.clear();
     this.historyCursor.clear();
+    // 扫码确认时服务端已撤销同设备旧会话；这里清掉 SDK 里残留的旧登录态，
+    // 但不能走普通 logout（它会拿旧/当前 token 把刚签发的新会话注销掉，导致重扫报 Token 无效）。
+    await this.ensureSdkLoggedOutForLogin();
     saveStoredSession(this.token, this.currentUser);
     await this.sdkLogin();
     return this.currentUser;
@@ -336,6 +473,8 @@ export class WasmAIMClient {
 
   /** 只清本地会话，不调用服务端 logout（服务端 token 已失效时用） */
   clearSession(): void {
+    this.sessionGeneration += 1;
+    this.stopTokenRefreshSchedule();
     this.token = '';
     this.currentUser = null;
     this.historyCursor.clear();
@@ -343,9 +482,13 @@ export class WasmAIMClient {
     this.connectedAt = 0;
     removeStoredSession();
     this.setState('disconnected');
+    // 清掉 Go SDK 残留的登录态/连接，避免下次扫码登录被旧状态拦截；用本地登出，不向服务端注销。
+    if (this.sdkReady) void this.resetSdkLocally().catch(() => undefined);
   }
 
   async logout(): Promise<void> {
+    this.sessionGeneration += 1;
+    this.stopTokenRefreshSchedule();
     if (this.sdkReady) {
       try { await this.goCall('logout', genOperationID()); } catch { /* 退出失败不影响本地清态 */ }
     }
@@ -463,10 +606,13 @@ export class WasmAIMClient {
           if (c.conversationID.startsWith('si_')) {
             const other = conversationPeer(c.conversationID, this.currentUser!.userID);
             const u = userMap.get(other);
-            if (u) { c.displayName = remarkMap.get(other) || u.nickname || c.displayName; c.faceURL = u.faceURL || c.faceURL; }
+            if (u) { c.displayName = userDisplayName(remarkMap.get(other) || safeNickname(u.nickname, other) || safeNickname(c.displayName, other), other, '用户'); c.faceURL = u.faceURL || c.faceURL; }
+            else { c.displayName = userDisplayName(remarkMap.get(other) || safeNickname(c.displayName, other), other, '用户'); }
           } else if (c.conversationID.startsWith('sg_')) {
-            const g = groupMap.get(c.conversationID.slice(3));
-            if (g) { c.displayName = g.groupName || c.displayName; c.faceURL = g.faceURL || c.faceURL; }
+            const gid = c.conversationID.slice(3);
+            const g = groupMap.get(gid);
+            if (g) { c.displayName = groupDisplayName(safeNickname(g.groupName, gid) || c.displayName, gid, '群聊'); c.faceURL = g.faceURL || c.faceURL; }
+            else { c.displayName = groupDisplayName(c.displayName, gid, '群聊'); }
           }
         }
       } catch { /* 昵称/头像补全失败不影响会话列表 */ }
@@ -837,12 +983,12 @@ export class WasmAIMClient {
   }
 
   async addBlack(userID: string, ex = ''): Promise<void> {
-    if (!userID.trim()) throw new AIMError('用户 ID 不能为空');
+    if (!userID.trim()) throw new AIMError('账号不能为空');
     await this.goCall('addBlack', genOperationID(), userID.trim(), ex);
   }
 
   async removeBlack(userID: string): Promise<void> {
-    if (!userID.trim()) throw new AIMError('用户 ID 不能为空');
+    if (!userID.trim()) throw new AIMError('账号不能为空');
     await this.goCall('removeBlack', genOperationID(), userID.trim());
   }
 
@@ -1129,7 +1275,7 @@ export class WasmAIMClient {
       if (m.contentType === 105) return '[文件]';
       return (text || '[消息]').slice(0, 80);
     });
-    const title = `${this.currentUser.nickname || this.currentUser.userID}的聊天记录`;
+    const title = `${userDisplayName(this.currentUser.nickname, this.currentUser.userID)}的聊天记录`;
     const createdRaw = await this.goCall<string | SdkMsg>('createMergerMessage', genOperationID(), JSON.stringify(sdkList), title, JSON.stringify(summaries));
     const created = typeof createdRaw === 'string' ? parseJson<SdkMsg>(createdRaw) : createdRaw;
     if (!created || !created.mergeElem) throw new AIMError('创建合并转发消息失败');
@@ -1400,24 +1546,27 @@ export class WasmAIMClient {
 
   private async sdkLogin(): Promise<void> {
     await this.ensureSdk();
+    if (this.sdkResetPromise) {
+      try { await this.sdkResetPromise; } catch { /* ignore */ }
+    }
     const wait = this.waitForConnection(20000);
     // 连接等待可能先超时，先挂个兜底 handler，避免未处理的 rejection
     wait.catch(() => undefined);
     this.setState('connecting');
     try {
-      // 本地库若残留上一个登录用户，SDK 会认为“已登录”并返回 10102，
-      // 此时先 logout 清态再重新 login（切换账号或刷新页面都会遇到）。
+      // 本地库若残留上一个登录用户，SDK 会认为“已登录”并返回 10102。
+      // 这里只做本地登出（不向服务端注销），否则新刷新的同会话 token / 刚扫码的新会话会被作废。
       try {
         await this.loginWithTimeout();
       } catch (error) {
         const code = errorCodeOf(error);
         if (code !== 10102) throw error;
-        // logout 在未连上 Gateway 时也可能卡住，必须加超时，否则重登路径会一直转圈
-        await this.callWithTimeout('logout', [genOperationID()], 8000, '退出登录超时').catch(() => undefined);
+        await this.resetSdkLocally();
         await this.sdkRestartOnRepeat();
         await this.loginWithTimeout();
       }
       await wait;
+      this.startTokenRefreshSchedule();
     } catch (error) {
       this.connectionWaiters.length = 0;
       const code = errorCodeOf(error);
@@ -1437,6 +1586,254 @@ export class WasmAIMClient {
       this.emit('error', this.lastError);
       throw error instanceof AIMError ? error : new AIMError(this.lastError, code ?? -1);
     }
+  }
+
+  private async getSdkLoginStatus(): Promise<number> {
+    if (!this.sdkReady) return SDK_STATUS_LOGOUT;
+    try {
+      const status = await this.goCall<number | string>('getLoginStatus', genOperationID());
+      return Number(status);
+    } catch {
+      return SDK_STATUS_LOGOUT;
+    }
+  }
+
+  private async waitForSdkLogoutStatus(timeoutMs: number): Promise<boolean> {
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline) {
+      if (await this.getSdkLoginStatus() === SDK_STATUS_LOGOUT) return true;
+      await delay(120);
+    }
+    return await this.getSdkLoginStatus() === SDK_STATUS_LOGOUT;
+  }
+
+  /**
+   * 本地关闭 SDK 登录态：使用 Go SDK 的本地登出标记（LogoutTips），只断连接、关本地库，
+   * 不调用服务端注销接口，因此不会把尚未过期的当前会话/刷新后的新 token 一并撤销。
+   */
+  private async resetSdkLocally(): Promise<void> {
+    if (!this.sdkReady) return;
+    if (this.sdkResetPromise) return this.sdkResetPromise;
+    const task = (async () => {
+      const status = await this.getSdkLoginStatus();
+      if (status === SDK_STATUS_LOGOUT) return;
+      try {
+        await this.callWithTimeout('logout', [SDK_LOCAL_LOGOUT_OPERATION_ID], 5000, '重置 SDK 登录态超时');
+      } catch { /* 超时也继续等状态，避免并发 login */ }
+      await this.waitForSdkLogoutStatus(6000);
+    })();
+    this.sdkResetPromise = task.finally(() => { this.sdkResetPromise = null; });
+    return this.sdkResetPromise;
+  }
+
+  /** 登录前确保旧登录态已清掉：先等 SDK 自己的 token-error/kick 自动登出，再退回本地强制清态。 */
+  private async ensureSdkLoggedOutForLogin(): Promise<void> {
+    if (!this.sdkReady) return;
+    if (this.sdkResetPromise) {
+      try { await this.sdkResetPromise; } catch { /* ignore */ }
+    }
+    let status = await this.getSdkLoginStatus();
+    if (status === SDK_STATUS_LOGOUT) return;
+    // 给 SDK 因 token 过期/被踢触发的本地自动登出一点收尾时间
+    if (await this.waitForSdkLogoutStatus(1500)) return;
+    await this.resetSdkLocally();
+    status = await this.getSdkLoginStatus();
+    if (status !== SDK_STATUS_LOGOUT) {
+      // 极端情况下再等一次完整清理
+      await this.waitForSdkLogoutStatus(3000);
+    }
+  }
+
+  private stopTokenRefreshSchedule(): void {
+    if (this.refreshTimer) {
+      window.clearTimeout(this.refreshTimer);
+      this.refreshTimer = 0;
+    }
+    if (this.recoveryRetryTimer) {
+      window.clearTimeout(this.recoveryRetryTimer);
+      this.recoveryRetryTimer = 0;
+    }
+    this.maintenancePending = false;
+  }
+
+  private startTokenRefreshSchedule(): void {
+    if (this.refreshTimer) {
+      window.clearTimeout(this.refreshTimer);
+      this.refreshTimer = 0;
+    }
+    if (!this.currentUser || !this.token) return;
+    const expiresAt = tokenExpiresAt(this.token);
+    if (expiresAt === null) return;
+    const delayMs = Math.max(TOKEN_REFRESH_MIN_DELAY_MS, expiresAt - Date.now() - TOKEN_REFRESH_LEAD_MS);
+    this.refreshTimer = window.setTimeout(() => {
+      this.refreshTimer = 0;
+      this.renewSessionToken();
+    }, Math.min(delayMs, 2_000_000_000));
+  }
+
+  private handleSessionResume(): void {
+    if (!this.currentUser || !this.token) return;
+    const hadPendingRetry = Boolean(this.recoveryRetryTimer);
+    if (this.recoveryRetryTimer) {
+      window.clearTimeout(this.recoveryRetryTimer);
+      this.recoveryRetryTimer = 0;
+    }
+    const expiresAt = tokenExpiresAt(this.token);
+    if (expiresAt === null) return;
+    const remaining = expiresAt - Date.now();
+    if (remaining <= 1000) {
+      this.triggerSessionRecovery('登录已过期，正在自动续期');
+      return;
+    }
+    if (remaining <= TOKEN_REFRESH_LEAD_MS) {
+      this.renewSessionToken();
+      return;
+    }
+    // 之前恢复重试因网络失败挂起，恢复联网/前台时立刻重试
+    if (hadPendingRetry) {
+      this.triggerSessionRecovery('网络恢复，正在重新连接');
+    }
+  }
+
+  private refreshAccessToken(reason: string): Promise<string> {
+    if (this.refreshInFlight) return this.refreshInFlight;
+    const generation = this.sessionGeneration;
+    const task = (async (): Promise<string> => {
+      const refreshed = await refreshWebSessionToken();
+      if (generation !== this.sessionGeneration || !this.currentUser) {
+        throw new SessionRefreshError('会话已退出', { authInvalid: true });
+      }
+      this.token = refreshed.token;
+      const result = refreshed.result;
+      if (result && !this.currentUser.nickname?.trim()) {
+        const nickname = safeNickname(result.nickname, this.currentUser.userID);
+        this.currentUser = {
+          ...this.currentUser,
+          nickname,
+          faceURL: this.currentUser.faceURL || result.face_url || '',
+        };
+      }
+      saveStoredSession(this.token, this.currentUser);
+      this.startTokenRefreshSchedule();
+      return this.token;
+    })();
+    this.refreshInFlight = task;
+    task.finally(() => {
+      if (this.refreshInFlight === task) this.refreshInFlight = null;
+    }).catch(() => undefined);
+    void reason;
+    return task;
+  }
+
+  private runSessionMaintenance(task: () => Promise<void>): void {
+    if (!this.currentUser) return;
+    if (this.sessionMaintenance) {
+      this.maintenancePending = true;
+      return;
+    }
+    this.sessionMaintenance = task()
+      .catch(() => undefined)
+      .finally(() => {
+        this.sessionMaintenance = null;
+        if (this.maintenancePending && this.currentUser) {
+          this.maintenancePending = false;
+          window.setTimeout(() => {
+            if (!this.currentUser) return;
+            if (this.state !== 'connected') this.triggerSessionRecovery('恢复连接');
+            else this.handleSessionResume();
+          }, 0);
+        }
+      });
+  }
+
+  private renewSessionToken(): void {
+    if (!this.currentUser || !this.token) return;
+    this.runSessionMaintenance(async () => {
+      try {
+        await this.refreshAccessToken('timer');
+        const status = await this.getSdkLoginStatus();
+        if (status === SDK_STATUS_LOGGED || status === SDK_STATUS_LOGGING) {
+          // 旧连接仍拿旧 Access Token，本地重启 SDK 切到新 Token；不清服务端会话
+          await this.resetSdkLocally();
+          await delay(150);
+          await this.sdkLogin();
+        } else if (this.state === 'connected' || this.state === 'connecting') {
+          await this.sdkLogin();
+        }
+        this.recoveryAttempt = 0;
+      } catch (error) {
+        if (error instanceof SessionRefreshError) {
+          if (error.authInvalid) {
+            this.handleSessionLost(error.message);
+            return;
+          }
+          this.scheduleRecoveryRetry();
+          return;
+        }
+        if (this.isTokenAuthFailure(error)) {
+          this.handleSessionLost(error instanceof Error ? error.message : '登录已过期，请重新登录');
+          return;
+        }
+        this.scheduleRecoveryRetry();
+      }
+    });
+  }
+
+  private triggerSessionRecovery(reason: string): void {
+    if (!this.currentUser || !this.token) return;
+    this.runSessionMaintenance(async () => {
+      if (this.state === 'connected') this.setState('connecting');
+      try {
+        // 先保证手里有可用的 Access Token（定时刷新已经换过则直接复用，避免无故轮换）
+        const expiresAt = tokenExpiresAt(this.token);
+        if (expiresAt === null || expiresAt - Date.now() <= 60_000) {
+          await this.refreshAccessToken('recover');
+        }
+        // 等 SDK 自动本地登出，或强制本地清态；不能用普通 logout，避免把新 token 所在会话注销
+        await this.ensureSdkLoggedOutForLogin();
+        await delay(150);
+        await this.sdkLogin();
+        this.recoveryAttempt = 0;
+      } catch (error) {
+        if (error instanceof SessionRefreshError) {
+          if (error.authInvalid) {
+            this.handleSessionLost(error.message);
+            return;
+          }
+          this.scheduleRecoveryRetry();
+          return;
+        }
+        if (this.isTokenAuthFailure(error)) {
+          this.handleSessionLost(error instanceof Error ? error.message : '登录已过期，请重新登录');
+          return;
+        }
+        this.scheduleRecoveryRetry();
+      }
+    });
+    void reason;
+  }
+
+  private scheduleRecoveryRetry(): void {
+    if (!this.currentUser || this.recoveryRetryTimer) return;
+    this.recoveryAttempt += 1;
+    const waitMs = Math.min(15_000, 2000 + this.recoveryAttempt * 2000);
+    this.recoveryRetryTimer = window.setTimeout(() => {
+      this.recoveryRetryTimer = 0;
+      if (!this.currentUser) return;
+      if (!this.token || isTokenExpired(this.token)) {
+        this.triggerSessionRecovery('登录已过期，正在自动续期');
+      } else {
+        this.triggerSessionRecovery('正在恢复连接');
+      }
+    }, waitMs);
+  }
+
+  private handleSessionLost(message: string): void {
+    this.sessionGeneration += 1;
+    this.stopTokenRefreshSchedule();
+    this.lastError = message || '登录已过期，请重新登录';
+    this.clearSession();
+    this.emit('sessionExpired', this.lastError);
   }
 
   /**
@@ -1512,15 +1909,14 @@ export class WasmAIMClient {
         this.emit('kick', event.errMsg || '当前设备登录已失效，请重新登录');
         break;
       case 'OnUserTokenExpired':
-        this.lastError = 'Token 已过期，请重新登录';
-        this.setState('error');
-        this.emit('sessionExpired', '登录已过期，请重新登录');
+        this.lastError = 'Token 已过期，正在自动续期';
+        // Go SDK 随之会把本地登录态复位；这里先静默刷新/重登，只有刷新凭证也失效才回登录页
+        this.triggerSessionRecovery('登录已过期，正在自动续期');
         break;
       case 'OnUserTokenInvalid': {
         const reason = typeof event.data === 'string' ? event.data : 'Token 无效';
         this.lastError = reason;
-        this.setState('error');
-        this.emit('sessionExpired', reason || 'Token 无效，请重新登录');
+        this.triggerSessionRecovery(reason || 'Token 无效，正在自动恢复');
         break;
       }
       case 'OnTotalUnreadMessageCountChanged': {
@@ -1851,7 +2247,15 @@ export class WasmAIMClient {
         content,
         failed: Number(latest?.status) === 3 || undefined,
       } : undefined,
-      displayName: raw.showName || raw.conversationID,
+      displayName: (() => {
+        const cid = raw.conversationID;
+        if (cid.startsWith('si_')) {
+          const other = conversationPeer(cid, this.currentUser?.userID || '');
+          return userDisplayName(raw.showName, other || cid, '用户');
+        }
+        if (cid.startsWith('sg_')) return groupDisplayName(raw.showName, cid.slice(3), '群聊');
+        return raw.showName && raw.showName !== cid ? raw.showName : '会话';
+      })(),
       faceURL: raw.faceURL || '',
     };
     const ov = this.conversationOverrides.get(raw.conversationID);
@@ -1868,31 +2272,98 @@ export class WasmAIMClient {
     return conversation;
   }
 
+  private normalizeRequestError(error: unknown): unknown {
+    if (error instanceof AIMError) return error;
+    const e = error as { response?: { status?: number; data?: ApiResponse<unknown> }; message?: string } | null;
+    const status = e?.response?.status;
+    const data = e?.response?.data;
+    if (status === 401 || status === 403) {
+      return new AIMError(data?.errMsg || '登录态已失效，请重新登录', status);
+    }
+    if (data && typeof data.errCode === 'number' && data.errCode !== 0) {
+      return new AIMError(data.errMsg || `请求失败 (${data.errCode})`, data.errCode);
+    }
+    return error;
+  }
+
+  private async ensureHttpToken(): Promise<string> {
+    if (!this.token) throw new AIMError('缺少登录 token', 1001);
+    const expiresAt = tokenExpiresAt(this.token);
+    if (expiresAt !== null && expiresAt - Date.now() <= 60_000 && loadQrCredentials()?.refresh_token) {
+      try {
+        return await this.refreshAccessToken('http');
+      } catch (error) {
+        if (error instanceof SessionRefreshError && error.authInvalid) {
+          this.handleSessionLost(error.message);
+          throw error;
+        }
+        // 网络临时失败：先用旧 token 尝试，过期响应会在下面触发一次刷新重试
+        return this.token;
+      }
+    }
+    return this.token;
+  }
+
+  private async refreshForHttpRetry(): Promise<string> {
+    try {
+      return await this.refreshAccessToken('http-retry');
+    } catch (error) {
+      if (error instanceof SessionRefreshError && error.authInvalid) {
+        this.handleSessionLost(error.message);
+      }
+      throw error;
+    }
+  }
+
   /**
    * GET 请求：与 POST 共用同一 axios 实例、鉴权头与 errCode 校验逻辑。
    * 用户名查询类接口是 GET + query，不能走 POST。
    */
   private async requestGet<T>(path: string, params?: Record<string, string>): Promise<T> {
-    if (!this.token) throw new AIMError('缺少登录 token', 1001);
-    const resp = await this.http.get<ApiResponse<T>>(path, {
-      params,
-      headers: { operationID: genOperationID(), token: this.token },
-      timeout: 20000,
-    });
-    const payload = resp.data;
-    if (payload.errCode !== 0) throw new AIMError(payload.errMsg || `请求失败 (${payload.errCode})`, payload.errCode);
-    return payload.data;
+    const run = async (token: string): Promise<T> => {
+      try {
+        const resp = await this.http.get<ApiResponse<T>>(path, {
+          params,
+          headers: { operationID: genOperationID(), token },
+          timeout: 20000,
+        });
+        const payload = resp.data;
+        if (payload.errCode !== 0) throw new AIMError(payload.errMsg || `请求失败 (${payload.errCode})`, payload.errCode);
+        return payload.data;
+      } catch (error) {
+        throw this.normalizeRequestError(error);
+      }
+    };
+    const token = await this.ensureHttpToken();
+    try {
+      return await run(token);
+    } catch (error) {
+      if (!this.isTokenAuthFailure(error) || !loadQrCredentials()?.refresh_token) throw error;
+      return run(await this.refreshForHttpRetry());
+    }
   }
 
   private async request<T>(path: string, body: unknown): Promise<T> {
-    if (!this.token) throw new AIMError('缺少登录 token', 1001);
-    const resp = await this.http.post<ApiResponse<T>>(path, body, {
-      headers: { operationID: genOperationID(), token: this.token },
-      timeout: 20000,
-    });
-    const payload = resp.data;
-    if (payload.errCode !== 0) throw new AIMError(payload.errMsg || `请求失败 (${payload.errCode})`, payload.errCode);
-    return payload.data;
+    const run = async (token: string): Promise<T> => {
+      try {
+        const resp = await this.http.post<ApiResponse<T>>(path, body, {
+          headers: { operationID: genOperationID(), token },
+          timeout: 20000,
+        });
+        const payload = resp.data;
+        if (payload.errCode !== 0) throw new AIMError(payload.errMsg || `请求失败 (${payload.errCode})`, payload.errCode);
+        return payload.data;
+      } catch (error) {
+        throw this.normalizeRequestError(error);
+      }
+    };
+    const token = await this.ensureHttpToken();
+    try {
+      return await run(token);
+    } catch (error) {
+      if (!this.isTokenAuthFailure(error) || !loadQrCredentials()?.refresh_token) throw error;
+      return run(await this.refreshForHttpRetry());
+    }
   }
 }
 

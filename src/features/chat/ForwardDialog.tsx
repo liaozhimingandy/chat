@@ -8,6 +8,7 @@ import { useQuery } from '@tanstack/react-query';
 import { aimClient } from '../../services/aim/client';
 import { useAuthStore } from '../../stores/auth';
 import { conversationPeer } from '../../utils/conversation';
+import { groupDisplayName, userDisplayName } from '../../utils/displayName';
 import type { MessageData } from '../../types/aim';
 
 export interface ForwardTarget {
@@ -58,7 +59,9 @@ export function ForwardDialog({ open, messages, onClose, onDone }: Props) {
       seen.add(c.conversationID);
       result.push({
         conversationID: c.conversationID,
-        name: c.displayName || (isGroup ? groupID : recvID) || c.conversationID,
+        name: isGroup
+          ? groupDisplayName(c.displayName, groupID, '群聊')
+          : userDisplayName(c.displayName, recvID, '用户'),
         faceURL: c.faceURL,
         isGroup,
         recvID,
@@ -111,7 +114,7 @@ export function ForwardDialog({ open, messages, onClose, onDone }: Props) {
           {messages.length > 1 && !merged ? '将按所选顺序逐条转发为独立消息。' : '转发后会以你的身份发送到目标会话。'}
         </Typography>
         <TextField
-          size="small" fullWidth placeholder="搜索会话名称或 ID" value={keyword}
+          size="small" fullWidth placeholder="搜索会话名称" value={keyword}
           onChange={(e) => setKeyword(e.target.value)}
           slotProps={{ input: { startAdornment: <InputAdornment position="start"><Search fontSize="small" /></InputAdornment> } }}
         />
@@ -137,7 +140,7 @@ export function ForwardDialog({ open, messages, onClose, onDone }: Props) {
               </ListItemAvatar>
               <ListItemText
                 primary={target.name}
-                secondary={target.isGroup ? `群聊 · ${target.groupID}` : `单聊 · ${target.recvID}`}
+                secondary={target.isGroup ? '群聊' : '单聊'}
                 slotProps={{ primary: { noWrap: true }, secondary: { noWrap: true } }}
               />
               {target.isGroup ? <Typography variant="caption" color="text.secondary">群</Typography> : null}
