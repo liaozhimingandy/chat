@@ -44,16 +44,16 @@ describe('Web 端点加载', () => {
   });
 });
 describe('生产环境正式端点解析', () => {
-  it('默认 API 基址固定为带 /api 前缀的正式域名', () => {
-    expect(PROD_API_URL).toBe('https://api.aim.alsoapp.com/api');
-    expect(resolveProductionApiURL(undefined)).toBe('https://api.aim.alsoapp.com/api');
-    expect(resolveProductionApiURL('')).toBe('https://api.aim.alsoapp.com/api');
+  it('默认 API 基址固定为不带 /api 前缀的正式域名', () => {
+    expect(PROD_API_URL).toBe('https://api.aim.alsoapp.com');
+    expect(resolveProductionApiURL(undefined)).toBe('https://api.aim.alsoapp.com');
+    expect(resolveProductionApiURL('')).toBe('https://api.aim.alsoapp.com');
   });
 
-  it('正式 API 域名缺少 /api 前缀或带尾斜杠时归一化为规范基址', () => {
-    expect(resolveProductionApiURL('https://api.aim.alsoapp.com')).toBe('https://api.aim.alsoapp.com/api');
-    expect(resolveProductionApiURL('https://api.aim.alsoapp.com/')).toBe('https://api.aim.alsoapp.com/api');
-    expect(resolveProductionApiURL('https://api.aim.alsoapp.com/api/')).toBe('https://api.aim.alsoapp.com/api');
+  it('正式 API 域名带 /api 前缀或尾斜杠时归一化为根基址', () => {
+    expect(resolveProductionApiURL('https://api.aim.alsoapp.com/')).toBe('https://api.aim.alsoapp.com');
+    expect(resolveProductionApiURL('https://api.aim.alsoapp.com/api')).toBe('https://api.aim.alsoapp.com');
+    expect(resolveProductionApiURL('https://api.aim.alsoapp.com/api/')).toBe('https://api.aim.alsoapp.com');
   });
 
   it('拒绝误配到同源站点、localhost 或其他域名的 API 地址', () => {
@@ -68,7 +68,7 @@ describe('生产环境正式端点解析', () => {
       'ws://127.0.0.1:10001',
     ];
     for (const value of invalid) {
-      expect(resolveProductionApiURL(value)).toBe('https://api.aim.alsoapp.com/api');
+      expect(resolveProductionApiURL(value)).toBe('https://api.aim.alsoapp.com');
     }
   });
 
