@@ -11,17 +11,25 @@ const sdkFacadeVersion = createHash('sha256')
   .digest('hex')
   .slice(0, 10);
 
-// 门面文件通常一次发布不变，但 aim.wasm 每次 SDK 升级都会变；用 build-info.json 里的版本号
-// 做二进制查询串，保证升级后浏览器不会继续用旧的 wasm（旧二进制没有新方法，会报 unknown method）。
+// 门面文件通常一次发布不变，但 aim.wasm 每次 SDK 升级都会变且约 37MB；
+// 用 build-info.json 版本号 + wasm 内容摘要做二进制查询串：即使同版本号重建，
+// 内容变化也会自动换成新的缓存键，避免浏览器继续命中旧 wasm。
+const sdkWasmHash = createHash('sha256')
+  .update(readFileSync(fileURLToPath(new URL('./public/sdk/aim.wasm', import.meta.url))))
+  .digest('hex')
+  .slice(0, 10);
+
 const sdkBuildVersion = (() => {
+  let version = sdkFacadeVersion;
   try {
     const info = JSON.parse(
       readFileSync(fileURLToPath(new URL('./public/sdk/build-info.json', import.meta.url)), 'utf8'),
     ) as { version?: string };
-    return typeof info.version === 'string' && info.version ? info.version : sdkFacadeVersion;
+    if (typeof info.version === 'string' && info.version) version = info.version;
   } catch {
-    return sdkFacadeVersion;
+    // build-info 缺失时仍使用门面摘要
   }
+  return `${version}-${sdkWasmHash}`;
 })();
 
 // 对象下载 302 会跳转到对象存储直链；开发/预览代理把它改写成同源 /rustfs，避免前端 fetch 跟随重定向时被 CORS 拦截。

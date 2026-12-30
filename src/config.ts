@@ -4,10 +4,10 @@ export const IS_PRODUCTION = import.meta.env.MODE === 'production';
 export const IS_DEV_TEST_ENV = !IS_PRODUCTION;
 export const AIM_ENV = IS_PRODUCTION ? 'production' : ((import.meta.env.VITE_AIM_ENV as string) || 'development');
 
-// 应用名称按构建环境区分：生产 AIM，测试 AIM测试版。
+// 应用名称按构建环境区分：生产“快聊”，测试“快聊测试版”，与移动端显示名同步。
 // 运维可直接改 VITE_AIM_APP_NAME（构建期变量）后重新构建，无需改代码。
 const configuredAppName = ((import.meta.env.VITE_AIM_APP_NAME as string) || '').trim();
-export const APP_NAME = configuredAppName || (IS_PRODUCTION ? 'AIM' : 'AIM测试版');
+export const APP_NAME = configuredAppName || (IS_PRODUCTION ? '快聊' : '快聊测试版');
 
 // 生产（GitHub Pages / 正式站点）不能依赖同源 /api、/gateway，也无法从 Pages 访问 localhost。
 // 默认指向 AIM 正式服务域名；仍允许通过构建期变量覆盖，但过滤掉误配的 localhost/相对路径，

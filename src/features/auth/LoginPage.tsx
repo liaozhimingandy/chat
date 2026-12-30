@@ -19,6 +19,7 @@ export function LoginPage() {
   const setReady = useAuthStore((s) => s.setReady);
   // 登录页空闲时先预取应用壳/消息页 chunk，扫码成功后可立即渲染，避免白屏等待或动态加载失败
   useEffect(() => {
+    document.title = APP_NAME;
     const timer = window.setTimeout(() => {
       void import('../../components/layout/AppShell');
       void import('../conversations/ConversationsPage');

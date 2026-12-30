@@ -185,7 +185,7 @@ export function AppShell() {
   if (!user) return <Navigate to="/login" replace />;
   const connected = connection === 'connected';
 
-  const handleIncomingNotification = async (message: { clientMsgID?: string; sendID: string; groupID?: string; recvID?: string; sendTime?: number; contentType: number; content: string; senderNickname?: string }) => {
+  const handleIncomingNotification = async (message: { clientMsgID?: string; sendID: string; groupID?: string; recvID?: string; sendTime?: number; contentType: number; content: string; senderNickname?: string; senderFaceURL?: string }) => {
     if (message.sendID === user.userID) return;
     // 同一消息重投/离线补偿只提醒一次；重连后补发的陈旧历史消息不再弹通知
     const dedupeKey = message.clientMsgID || `${message.sendID}-${message.sendTime}-${message.contentType}`;
@@ -205,6 +205,9 @@ export function AppShell() {
     const conv = conversations.find((item) => item.conversationID === cid);
     if (conv?.recvMsgOpt === 2) return;
     if (prefs.soundEnabled) void soundPlayer.playMessage();
+    if (prefs.vibrationEnabled && typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
+      try { navigator.vibrate(180); } catch { /* 部分浏览器限制震动调用，忽略即可 */ }
+    }
     if (prefs.notifyEnabled) {
       const body = prefs.notifyPreview
         ? (conversationPreview(message.contentType, decodeMessageText(message.content), user.userID) || '你收到一条新消息')
@@ -218,6 +221,7 @@ export function AppShell() {
         body,
         tag: cid,
         silent: prefs.soundEnabled,
+        icon: conv?.faceURL || message.senderFaceURL || undefined,
         onClick: () => navigate(`/app/conversations?c=${encodeURIComponent(cid)}`),
       });
     }
